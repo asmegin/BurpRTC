@@ -1,7 +1,7 @@
 
 **One-line summary:** WebRTC security testing for Burp Suite — instruments browser calls, audits SDP/ICE/DTLS and STUN/TURN, tests signaling and DataChannel access control, and reports findings as Burp issues.
 
-**Version 1.3.3** · JDK 21 · Burp Montoya API 2026.7 · [Apache 2.0](LICENSE)
+**Version 1.3.4** · JDK 21 · Burp Montoya API 2026.7 · [Apache 2.0](LICENSE)
 
 > **Authorized testing only.** Every active action is gated on Burp **Target scope**,
 > the host allow-list and the agent switch.
@@ -17,11 +17,24 @@
 ## Install
 
 1. Download `burprtc-all.jar` from [Releases](../../releases), or build it:
-   `gradlew shadowJar` → `build/libs/burprtc-all.jar`.
+   `cmd.exe /c "gradlew.bat shadowJar --offline --console=plain --no-daemon"` → `build/libs/burprtc-all.jar`.
 2. Burp → Extensions → Add → type **Java** → select the jar. A **BurpRTC** tab appears.
-3. In **Setup**, enable the agent and add the app's host to the allow-list.
-4. Add the target to Burp **Target scope**, browse the app through Burp and join a call.
-5. In **Scan All**, pick a preset and click **Scan selected**.
+3. Add the app to Burp **Target scope**. In **Settings → General** (Ctrl+2), enter
+   its hostname or paste the URL and confirm the suggested hostname.
+4. Enable agent injection, reload the app through Burp and join a call.
+5. In **Scan All** (Ctrl+1), review the selected checks and click **Scan selected**.
+
+## Finding settings
+
+Type a screen name in **Filter screens** and press Enter. Escape clears the filter.
+**Settings** holds agent and bridge options, identities, TLS defaults, server
+overrides, scenarios, browser preferences and DataChannel defaults. General and
+Identities save automatically. Use the section's Save button elsewhere.
+The video banking preset adds a checklist without resetting your choices.
+
+Leave the browser path and proxy blank for automatic detection. **TLS tests**
+refreshes the list of observed endpoints when opened. Pick and save the intended
+listener there. Session-specific inputs and live controls stay on the test screens.
 
 ## Good to know
 
@@ -30,6 +43,9 @@
   original response.
 - STUN/TURN and TLS checks connect directly from your machine, not through Burp's
   upstream proxy.
+- Browser-runner identities support cookies for the start URL. For header-based
+  accounts, sign in through the browser. Payload and bridge log file paths must
+  be selected again when a project reopens.
 - Credentials are shown and exported in full; treat reports and exports as sensitive.
 - Raw media (RTP/SRTP) testing is left to external tools; the **External commands**
   tab generates the commands.

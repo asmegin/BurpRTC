@@ -33,7 +33,7 @@ class HttpSessionCaptureTest {
     @Test fun `HTTP handler captures browser sessions without injection and ignores extension replays`() {
         val f = AuthzFixture(); f.config.save(f.config.config.copy(injectionEnabled = false))
         val requests = RequestCatalog()
-        val handler = InjectorHandler(f.api, f.config, f.scope, requests, sessions = f.catalog)
+        val handler = InjectorHandler(f.api, f.config, f.scope, { false }, requests, sessions = f.catalog)
         val original = ObjectFactoryLocator.FACTORY
         ObjectFactoryLocator.FACTORY = proxy(MontoyaObjectFactory::class.java) { name, args -> when (name) {
             "requestResult" -> proxy(RequestToBeSentAction::class.java) { method, _ -> if (method == "request") args!![0] else null }

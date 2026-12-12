@@ -83,13 +83,16 @@ class InjectorHandlerTest {
         strip: Boolean = true,
         allow: List<String> = listOf("video.example"),
         contentType: String = "text/html",
-        body: String = html
+        body: String = html,
+        bridgeReady: Boolean = true,
+        configure: (webrtc.config.WebRtcConfig) -> Unit = {}
     ): HttpResponse {
         val api = api()
         val config = ConfigStore(api)
         config.config.injectionEnabled = enabled
         config.config.stripCsp = strip
         config.config.hostAllowList = allow
+        configure(config.config)
         val originalFactory = ObjectFactoryLocator.FACTORY
         ObjectFactoryLocator.FACTORY = proxy(MontoyaObjectFactory::class.java) { method, args ->
             check(method == "responseResult") { method }
@@ -100,7 +103,7 @@ class InjectorHandlerTest {
         }
         try {
             val headers = listOf(header("Content-Type", contentType)) + policies.map { header(it.first, it.second) }
-            return InjectorHandler(api, config, ScopeGate(api)).handleHttpResponseReceived(response(headers, body)).response()
+            return InjectorHandler(api, config, ScopeGate(api), { bridgeReady }).handleHttpResponseReceived(response(headers, body)).response()
         } finally {
             ObjectFactoryLocator.FACTORY = originalFactory
         }
@@ -172,6 +175,26 @@ class InjectorHandlerTest {
         assertEquals(listOf(policy), out.values("Content-Security-Policy"))
         assertContains(out.bodyToString(), "<meta")
         assertContains(out.bodyToString(), "window.__WRTC_CFG__")
+    }
+
+    @Test fun `invalid bridge settings and missing script leave CSP and body intact`() {
+        val headers = listOf("Content-Security-Policy" to "default-src 'none'")
+        listOf(
+            inject(headers, bridgeReady = false),
+            inject(headers) { it.agentJsPath = "build/nonexistent-agent.js" },
+            inject(headers) { it.bridgeHost = "outside.example" },
+            inject(headers) { it.collectPath = "/bad?other" },
+            inject(headers) { it.commandPath = it.collectPath },
+            inject(headers, contentType = "application/json; parameter=text/html")
+        ).forEach {
+            assertEquals(html, it.bodyToString())
+            assertEquals(listOf("default-src 'none'"), it.values("Content-Security-Policy"))
+        }
+    }
+
+    @Test fun `loopback IPv6 is bracketed and default HTTP port is canonical`() {
+        val result = inject(emptyList()) { it.bridgeHost = "::1"; it.bridgePort = 80 }
+        assertContains(result.bodyToString(), "http://[::1]/collect?session=")
     }
 
     @Test fun `disabled injection out of scope unlisted hosts and non HTML stay untouched`() {

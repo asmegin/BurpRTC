@@ -2,9 +2,8 @@ package webrtc.ui
 
 import webrtc.workflow.RunAllController
 import webrtc.config.ConfigStore
+import webrtc.config.ScanModule
 import java.awt.BorderLayout
-import java.awt.Color
-import java.awt.FlowLayout
 import javax.swing.*
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
@@ -14,7 +13,13 @@ import javax.swing.text.StyleConstants
  * safely and automatically and prints a plain-English report of what it did,
  * what it found, and what still needs a manual step.
  */
-class RunAllPanel(private val orchestrator: RunAllController, private val store: ConfigStore) : JPanel(BorderLayout()) {
+class RunAllPanel(
+    private val orchestrator: RunAllController,
+    private val store: ConfigStore,
+    bridgeReady: () -> Boolean,
+    livePages: () -> Int,
+    openSettings: () -> Unit
+) : JPanel(BorderLayout()) {
 
     private val report = JTextPane().apply { isEditable = false; text = "Your scan results will appear here.\n\nSelect scans above, then click Scan selected. Each result explains what ran, what was found, and any input still needed." }
     private val runButton = UiKit.primary(JButton("Scan selected"))
@@ -26,22 +31,27 @@ class RunAllPanel(private val orchestrator: RunAllController, private val store:
     init {
         val buttons = UiKit.toolbar(runButton, stopButton,
             UiKit.quiet(JButton("Clear results").apply { addActionListener { report.text = "" } }), status)
-        val preset = JComboBox(arrayOf("Generic WebRTC app", "Video banking (advisor ↔ customer)")).apply {
-            selectedIndex = if (store.config.preset == "banking") 1 else 0
+        val readiness = JLabel()
+        val guide = UiKit.disclosure("Video banking checklist", UiKit.note(bankingGuide()))
+        fun update() {
+            val cfg = store.config
+            val pages = livePages()
+            readiness.text = when {
+                !cfg.injectionEnabled -> "Agent off. Enable it for active checks."
+                cfg.hostAllowList.isEmpty() -> "Add an allowed host to start capture."
+                !bridgeReady() -> "Bridge unavailable. Check the port in Settings → General."
+                pages == 0 -> "No live pages. Check Burp Target scope and reload the app."
+                else -> "Live pages: $pages. Review the selected checks before starting."
+            }
+            guide.isVisible = cfg.preset == "banking"
+            runButton.isEnabled = !stopButton.isEnabled && ScanModule.entries.any(cfg.scanPlan::includes)
         }
-        val guide = UiKit.note(presetGuide(store.config.preset))
-        val apply = JButton("Apply preset").apply { addActionListener {
-            val banking = preset.selectedIndex == 1
-            val current = store.config
-            store.save(current.copy(preset = if (banking) "banking" else "generic", scanPlan = webrtc.config.ScanPlan(),
-                burpIssues = true, tlsScan = current.tlsScan.copy(engine = "builtin")))
-            guide.text = presetGuide(store.config.preset)
-            status.text = "Preset applied: all scans selected, built-in TLS engine, Burp issues on"
-        } }
+        update()
+        UiKit.refreshWhileShowing(this, ::update)
+        store.onChange { SwingUtilities.invokeLater { update() } }
         val top = JPanel(BorderLayout(0, 6)).apply {
-            add(UiKit.stack(
-                UiKit.note("For active scans: enable the agent in Setup, allow the target host, and add it to Burp Target scope. Individual test screens hold saved inputs."),
-                UiKit.toolbar(JLabel("Preset:"), preset, apply), guide), BorderLayout.NORTH)
+            add(UiKit.stack(UiKit.toolbar(JButton("Open settings").apply { addActionListener { openSettings() } }, readiness),
+                guide), BorderLayout.NORTH)
             add(selection, BorderLayout.CENTER)
             add(buttons, BorderLayout.SOUTH)
         }
@@ -56,17 +66,16 @@ class RunAllPanel(private val orchestrator: RunAllController, private val store:
         }, BorderLayout.CENTER)
     }
 
-    private fun presetGuide(preset: String): String = if (preset == "banking")
+    private fun bankingGuide(): String =
         "Video banking checklist: 1. Use two browser profiles through Burp: a customer (profile A) and an advisor (profile B). " +
             "2. In Access control, tick both sessions and set their Role (customer / advisor); log in a second customer if you can. " +
             "3. Open the meeting invite link from the SMS or e-mail in profile A so Meeting links captures it. " +
             "4. In XSS canaries, generate canaries for chat, display name and file name; send them as the customer, then view them as the advisor. " +
             "5. During the call share a screen and exchange a document; download it in both profiles. 6. End the call, then click Scan selected. " +
             "7. After the meeting, use Recheck links in Access control → Meeting links."
-    else "Tip: choose the video banking preset for advisor / customer applications (roles, meeting links, documents, XSS canaries)."
 
     private fun start() {
-        if (worker?.isAlive == true) return
+        if (worker?.isAlive == true || ScanModule.entries.none(store.config.scanPlan::includes)) return
         selection.setRunning(true)
         val plan = store.config.scanPlan
         report.text = ""
@@ -74,17 +83,19 @@ class RunAllPanel(private val orchestrator: RunAllController, private val store:
         stopButton.isEnabled = true
         status.text = "running…"
         worker = Thread({
+            var outcome = "Done"
             try {
                 orchestrator.run(plan) { line -> SwingUtilities.invokeLater { append(line) } }
             } catch (t: Throwable) {
+                outcome = "Failed"
                 UiKit.logError(t)
                 SwingUtilities.invokeLater { append(RunAllController.Line(RunAllController.Level.WARN, "Run failed: ${t.message}")) }
             } finally {
                 SwingUtilities.invokeLater {
-                    runButton.isEnabled = true
+                    runButton.isEnabled = ScanModule.entries.any(store.config.scanPlan::includes)
                     selection.setRunning(false)
                     stopButton.isEnabled = false
-                    status.text = "done"
+                    status.text = if (status.text == "stopping…") "Stopped" else outcome
                 }
             }
         }, "webrtc-run-all").apply { isDaemon = true; start() }

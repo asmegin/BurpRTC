@@ -72,7 +72,7 @@ class RunAllController(
             emit(Line(Level.SKIP, "${it.title}: unchecked in Scan All; will not run."))
         }
 
-        emit(Line(Level.HEAD, "1. Setup"))
+        emit(Line(Level.HEAD, "1. Settings"))
         val configReady = checkConfig(emit)
 
         if (!cancelled && plan.includes(ScanModule.PASSIVE)) {
@@ -235,7 +235,7 @@ class RunAllController(
                     emit(authzLine("M5", result))
                 }
                 emit(Line(if (count == 0) Level.SKIP else Level.INFO, if (count == 0)
-                    "No eligible scoped captured GET/HEAD request could run. Browse the app through Burp; select captured sessions in Access control or configure identities in Setup."
+                    "No eligible scoped captured GET/HEAD request could run. Browse the app through Burp; select captured sessions in Access control or configure identities in Settings."
                     else "M5 replayed $count captured request(s); full results are in Access control. Label sessions Customer / Advisor there to turn matching responses into likely violations."))
             } else emit(authzGuidance(cfg.identities))
         }
@@ -296,7 +296,7 @@ class RunAllController(
      */
     fun passiveReport(events: List<TelemetryEvent> = telemetry.snapshot(), emit: (Line) -> Unit) {
         val cfg = configStore.config
-        emit(Line(Level.HEAD, "1. Setup"))
+        emit(Line(Level.HEAD, "1. Settings"))
         checkConfig(emit)
         emit(Line(Level.HEAD, "2. Captured evidence review"))
         reviewTelemetry(emit, events)
@@ -320,15 +320,15 @@ class RunAllController(
         val cfg = configStore.config
         var ready = true
         if (!cfg.injectionEnabled) {
-            emit(Line(Level.WARN, "Agent injection is OFF. Turn on 'Enable agent injection' in Setup."))
+            emit(Line(Level.WARN, "Agent injection is OFF. Turn on 'Enable agent injection' in Settings."))
             ready = false
         }
         if (cfg.hostAllowList.isEmpty()) {
             emit(Line(Level.WARN, "Host allow-list is empty — nothing will be injected. Add the app's hostname (or 'all')."))
             ready = false
         }
-        if (cfg.bridgePort !in 1..65535) {
-            emit(Line(Level.WARN, "Bridge port ${cfg.bridgePort} is invalid; expected 1–65535."))
+        webrtc.bridge.BridgeEndpoint.error(cfg)?.let {
+            emit(Line(Level.WARN, it))
             ready = false
         }
         if (cfg.hostAllowList.any { it.equals("all", ignoreCase = true) }) {
@@ -649,7 +649,7 @@ class RunAllController(
 
     private fun authzGuidance(identities: List<IdentityProfile>): Line {
         if (identities.size < 2)
-            return Line(Level.SKIP, "M5 needs at least two identities and captured requests. Select sessions in Access control or add identities in Setup, then use the Burp context menu.")
+            return Line(Level.SKIP, "M5 needs at least two identities and captured requests. Select sessions in Access control or add identities in Settings, then use the Burp context menu.")
         return Line(Level.INFO, "${identities.size} identities configured. Right-click a captured request → 'WebRTC: Run authz matrix' to replay it across them; a cross-principal 2xx is flagged in Access control.")
     }
 

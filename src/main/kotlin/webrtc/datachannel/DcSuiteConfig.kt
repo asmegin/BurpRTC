@@ -159,12 +159,12 @@ data class ProtectedMessage(
 @Serializable
 data class RunnerSession(
     val name: String,
-    /** customer, advisor, observer (any business role from Setup). */
+    /** customer, advisor, observer (any business role from Settings). */
     val role: String = "customer",
     /** "main" for the call under test, "test" for the separate isolation room. */
     val room: String = "main",
     val url: String = "",
-    /** Optional Setup identity whose headers / cookies the session uses. */
+    /** Optional saved cookie identity for the start URL. */
     val identity: String = "",
     val join: String = "",
     val leave: String = "",
@@ -175,6 +175,7 @@ data class RunnerSession(
 ) {
     fun validate() {
         require(name.matches(Regex("[A-Za-z0-9 _.-]{1,40}"))) { "Session names use 1-40 letters, digits, spaces, dots, dashes or underscores" }
+        require(name.isNotBlank() && name == name.trim() && !name.endsWith('.')) { "Use a nonempty session name without outer spaces or a trailing dot" }
         require(room in setOf("main", "test")) { "Room is main or test" }
         require(url.isBlank() || url.startsWith("https://") || url.startsWith("http://")) { "Start URLs must be http(s)" }
         listOf(join, leave, hangup, remove).forEach { CallControls.parse(it) }
@@ -197,7 +198,7 @@ data class BrowserRunnerConfig(
 ) {
     fun validate() {
         require(sessions.size <= 6) { "Use up to 6 runner sessions" }
-        require(sessions.map { it.name }.distinct().size == sessions.size) { "Session names must be unique" }
+        require(sessions.map { it.name.lowercase() }.distinct().size == sessions.size) { "Session names must be unique" }
         require(joinTimeoutSeconds in 5..300) { "Use a 5-300 second join timeout" }
         require(proxy.isBlank() || proxy.matches(Regex("[A-Za-z0-9.\\[\\]:-]+:[0-9]{1,5}"))) { "Proxy is host:port, for example 127.0.0.1:8080" }
         sessions.forEach(RunnerSession::validate)

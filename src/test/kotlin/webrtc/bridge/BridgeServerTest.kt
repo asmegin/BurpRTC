@@ -95,7 +95,12 @@ class BridgeServerTest {
         assertTrue(Json.parseToJsonElement(request(f).substringAfter("\r\n\r\n")).jsonObject["commands"]!!.jsonArray.isEmpty())
     }
     @Test fun `restart invalidates previous page capabilities and releases socket`() = fixture { f ->
-        val old = f.token; f.bridge.restart()
+        assertTrue(f.bridge.ready(f.config.config))
+        assertFalse(f.bridge.ready(f.config.config.copy(commandPath = "/other")))
+        val old = f.token
+        f.bridge.stop()
+        assertFalse(f.bridge.ready(f.config.config))
+        f.bridge.restart()
         assertTrue(request(f, token = old).startsWith("HTTP/1.1 403"))
         f.token = f.config.bridgeSessions.issue(frame)
         assertTrue(request(f).startsWith("HTTP/1.1 200"))
@@ -119,11 +124,32 @@ class BridgeServerTest {
     @Test fun `jobs remain isolated after a second page learns another agent ID`() = fixture { f ->
         f.controller.observe(buildJsonObject { put("type", "agent-state"); put("agent", "agent-test"); put("frame", frame) })
         val id = f.controller.queueCaptureStats("agent-test")
+        assertTrue(request(f).startsWith("HTTP/1.1 200"))
         val other = f.config.bridgeSessions.issue("https://example.test/other")
+        assertTrue(request(f, token = other, extra = "&poll=1").startsWith("HTTP/1.1 403"))
         assertTrue(request(f, token = other, frame = "https://example.test/other", agent = "second", extra = "&authorize=$id").contains("\"authorized\":false"))
         assertTrue(request(f, extra = "&poll=1").contains(id))
         assertTrue(request(f, extra = "&authorize=$id").contains("\"authorized\":true"))
         f.controller.cancelJob(id)
         assertTrue(request(f, extra = "&authorize=$id").contains("\"authorized\":false"))
+    }
+
+    @Test fun `origin checks reject malformed frames and normalize default ports`() {
+        val sessions = BridgeSessions()
+        val token = sessions.issue("https://EXAMPLE.test:443/page")
+        assertTrue(sessions.permits(token, "https://example.test", frame, "a"))
+        assertFalse(sessions.permits(token, "https://example.test", "https://example.test:8000/", "a"))
+        for (bad in listOf("not a url", "https://user@example.test", "file:///a", "relative", "https://example.test:99999")) {
+            val invalid = sessions.issue(bad)
+            assertFalse(sessions.acceptsOrigin(invalid, ""))
+            assertFalse(sessions.permits(invalid, "", bad, "a"))
+        }
+    }
+
+    @Test fun `non-event JSON and partial batches never reach telemetry`() = fixture { f ->
+        for (body in listOf("true", "[]", "[${event("ice")},1]")) {
+            assertTrue(request(f, "POST", "/collect", body).startsWith("HTTP/1.1 403"))
+        }
+        assertTrue(f.telemetry.snapshot().isEmpty())
     }
 }

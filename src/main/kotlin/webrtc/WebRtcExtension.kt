@@ -57,14 +57,16 @@ class WebRtcExtension : BurpExtension {
         capture.sessions = sessions
         capture.canaries = canaries
         api.websockets().registerWebSocketCreatedHandler(capture)
-        api.http().registerHttpHandler(InjectorHandler(api, configStore, scope, requests = requests, capture = capture, sessions = sessions,
+        api.http().registerHttpHandler(InjectorHandler(api, configStore, scope, bridge::ready, requests = requests, capture = capture, sessions = sessions,
             links = links, canaries = canaries))
 
         val suiteTab = SuiteTab(api, configStore, telemetry, runner, activeTests, tlsRunner, assessments, requests, sessions,
-            links, linkTester, canaries, issues, { collaborator.available() }, dcRunner, browserRunner, dcResults) { tlsRunner.stop(); protocolRunner.stop(); bridge.restart() }
+            links, linkTester, canaries, issues, { collaborator.available() }, dcRunner, browserRunner, dcResults,
+            bridgeReady = { bridge.ready(configStore.config) }) { tlsRunner.stop(); protocolRunner.stop(); bridge.restart() }
         api.userInterface().registerContextMenuItemsProvider(
             AuthzContextMenu(suiteTab::runAuthz, suiteTab::stageAuthz)
         )
+        bridge.start()
         api.userInterface().registerSuiteTab("BurpRTC", suiteTab)
 
         // Poll Collaborator only while out-of-band canaries exist.
@@ -77,7 +79,6 @@ class WebRtcExtension : BurpExtension {
             }
         }, 15, 15, TimeUnit.SECONDS)
 
-        bridge.start()
         api.extension().registerUnloadingHandler {
             // Each step is isolated so one failure cannot leave the bridge port bound or a browser running.
             listOf<() -> Unit>(

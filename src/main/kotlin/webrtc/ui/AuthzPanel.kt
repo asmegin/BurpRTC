@@ -216,7 +216,7 @@ class AuthzPanel(private val api: MontoyaApi, private val config: ConfigStore,
         if (!running) status.text = when {
             selection.size > 8 -> "Select at most 8 sessions per comparison"
             selection.size >= 2 && reusable < 2 -> "XMPP-only credentials need a fresh protocol login; prepare room swaps for observed JWTs"
-            !ready -> "${selection.size} selected · Enable the browser agent and allowed hosts in Setup to replay"
+            !ready -> "${selection.size} selected · Enable the browser agent and allowed hosts in Settings to replay"
             useStaged.isSelected -> "${selection.size} selected · ${staged.size} explicit request(s), including writes"
             else -> "${selection.size} selected · Up to 10 captured JSON reads · Scope checked before every replay"
         }

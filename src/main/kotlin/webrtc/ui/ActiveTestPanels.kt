@@ -270,7 +270,7 @@ class SdpFuzzPanel(
         controller.agents().forEach { target.addItem(it) }
         (0 until target.itemCount).firstOrNull { target.getItemAt(it).id == previous }?.let { target.selectedIndex = it }
         runButton.isEnabled = target.itemCount > 0
-        runButton.toolTipText = if (target.itemCount == 0) "Enable the agent in Setup, then load an allowed page through Burp." else "Run parser tests on this page."
+        runButton.toolTipText = if (target.itemCount == 0) "Enable the agent in Settings, then load an allowed page through Burp." else "Run parser tests on this page."
         if (currentJob == null) status.text = "${target.itemCount} live page(s) · updating automatically"
     }
 
@@ -366,7 +366,7 @@ class IceProbePanel(
         controller.agents().forEach { target.addItem(it) }
         (0 until target.itemCount).firstOrNull { target.getItemAt(it).id == previous }?.let { target.selectedIndex = it }
         runButton.isEnabled = target.itemCount > 0
-        runButton.toolTipText = if (target.itemCount == 0) "Enable the agent in Setup, then load an allowed page through Burp." else "Gather candidates on this page."
+        runButton.toolTipText = if (target.itemCount == 0) "Enable the agent in Settings, then load an allowed page through Burp." else "Gather candidates on this page."
         if (currentJob == null) status.text = "${target.itemCount} live page(s) · updating automatically"
     }
 
@@ -446,7 +446,7 @@ class SignalingFloodPanel(
         controller.agents().forEach { target.addItem(it) }
         (0 until target.itemCount).firstOrNull { target.getItemAt(it).id == previous }?.let { target.selectedIndex = it }
         runButton.isEnabled = target.itemCount > 0
-        runButton.toolTipText = if (target.itemCount == 0) "Enable the agent in Setup, then load an allowed page through Burp." else "Run a bounded local negotiation loop."
+        runButton.toolTipText = if (target.itemCount == 0) "Enable the agent in Settings, then load an allowed page through Burp." else "Run a bounded local negotiation loop."
         if (currentJob == null) status.text = "${target.itemCount} live page(s) · updating automatically"
     }
 

@@ -3,6 +3,7 @@ package webrtc.bridge
 import burp.api.montoya.MontoyaApi
 import kotlinx.serialization.json.*
 import webrtc.config.ConfigStore
+import webrtc.config.WebRtcConfig
 import webrtc.config.Detectors
 import webrtc.config.SdpMutationConfig
 import webrtc.scope.ScopeGate
@@ -26,6 +27,14 @@ class BridgeServer(
     private val activeTests: ActiveTestController = ActiveTestController(configStore, ScopeGate(api)::inScope, telemetry)
 ) {
     private var server: BridgeHttpServer? = null
+    private var bound: WebRtcConfig? = null
+
+    @Synchronized fun ready(cfg: WebRtcConfig): Boolean {
+        val current = bound ?: return false
+        return server?.listening == true && cfg.bridgeHost == current.bridgeHost && cfg.bridgePort == current.bridgePort &&
+            cfg.collectPath == current.collectPath && cfg.commandPath == current.commandPath
+    }
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
 
@@ -34,15 +43,16 @@ class BridgeServer(
         val cfg = configStore.config
         stop()
         try {
-            // The Setup screen enforces this too; a configuration loaded from a project file has not been through it.
-            require(cfg.bridgeHost.lowercase() in LOOPBACK) { "bridge host must be loopback, not ${cfg.bridgeHost}" }
+            val authority = BridgeEndpoint.authority(cfg)
+            val address = InetSocketAddress(cfg.bridgeHost.removeSurrounding("[", "]"), cfg.bridgePort)
+            require(address.address?.isLoopbackAddress == true) { "Bridge address must resolve to loopback" }
+            val allowedHosts = setOf(authority, if (cfg.bridgePort == 80) "localhost" else "localhost:${cfg.bridgePort}")
             val srv = BridgeHttpServer(
-                InetSocketAddress(cfg.bridgeHost.removeSurrounding("[", "]"), cfg.bridgePort),
+                address,
                 onError = { api.logging().logToError("[bridge] handler error: ${it.stackTraceToString()}") }
             ) { request ->
                 val token = parameter(request, "session").orEmpty()
                 val origin = request.headers["origin"].orEmpty()
-                val allowedHosts = setOf("${cfg.bridgeHost}:${cfg.bridgePort}", "localhost:${cfg.bridgePort}")
                 if (request.path !in setOf(cfg.collectPath, cfg.commandPath)) return@BridgeHttpServer BridgeHttpServer.Response(404)
                 if (request.headers["host"] !in allowedHosts || !configStore.bridgeSessions.acceptsOrigin(token, origin))
                     return@BridgeHttpServer BridgeHttpServer.Response(403)
@@ -59,8 +69,9 @@ class BridgeServer(
                     else -> BridgeHttpServer.Response(404)
                 }
             }
+            bound = cfg.copy()
             server = srv
-            api.logging().logToOutput("[bridge] listening on http://${cfg.bridgeHost}:${cfg.bridgePort}")
+            api.logging().logToOutput("[bridge] listening on http://$authority")
         } catch (t: Throwable) {
             api.logging().logToError("[bridge] failed to start on ${cfg.bridgeHost}:${cfg.bridgePort}: ${t.stackTraceToString()}")
         }
@@ -72,6 +83,7 @@ class BridgeServer(
         configStore.bridgeSessions.clear()
         server?.close()
         server = null
+        bound = null
     }
 
     @Synchronized
@@ -122,11 +134,11 @@ class BridgeServer(
         if (body.isBlank() || !boundedJson(body)) return false
         val element = runCatching { json.parseToJsonElement(body) }.getOrNull() ?: return false
         val events = when (element) {
-            is JsonArray -> element.mapNotNull { it as? JsonObject }
+            is JsonArray -> element.map { it as? JsonObject ?: return false }
             is JsonObject -> listOf(element)
-            else -> emptyList()
+            else -> return false
         }
-        if (events.size > 128 || events.any { !configStore.bridgeSessions.permits(token, origin, it.strOr("frame", ""), it.strOr("agent", "")) ||
+        if (events.size !in 1..128 || events.any { !configStore.bridgeSessions.permits(token, origin, it.strOr("frame", ""), it.strOr("agent", "")) ||
                 !activeTests.pageAllowed(it.strOr("frame", "")) }) return false
         for (obj in events) {
             activeTests.observe(obj)
@@ -184,11 +196,6 @@ class BridgeServer(
 
     private fun JsonObject.strOr(key: String, default: String): String =
         (this[key] as? JsonPrimitive)?.contentOrNull ?: default
-
-    companion object {
-        val LOOPBACK = setOf("127.0.0.1", "localhost", "::1", "[::1]")
-    }
-
 }
 
 /** Reject pathological nesting before a recursive JSON parser sees untrusted input. */

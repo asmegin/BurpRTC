@@ -10,8 +10,6 @@ data class TlsScanConfig(
     val endpoint: String = "",
     val timeoutSeconds: Int = 180,
     val vulnerabilityChecks: Boolean = false,
-    // Retained for old project JSON. Scan All now uses ScanPlan's TLS selection.
-    val includeInRunAll: Boolean = false,
     /** "builtin" runs the JVM scanner inside Burp; "sslyze" uses the optional managed Python environment. */
     val engine: String = "builtin"
 ) {

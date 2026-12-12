@@ -74,9 +74,9 @@ class RunAllControllerTest {
         assertTrue(store.config.sdpMutation.enabled)
         assertTrue(store.load().sdpMutation.enabled)
     }
-    @Test fun `TLS checkbox starts selected listener even when legacy opt-in is false`() {
+    @Test fun `TLS selection alone controls whether the saved listener is checked`() {
         val store = freshStore().also { it.save(it.config.copy(injectionEnabled = true, hostAllowList = listOf("example.test"),
-            tlsScan = webrtc.tls.TlsScanConfig(endpoint = "https://example.test/", includeInRunAll = false))) }
+            tlsScan = webrtc.tls.TlsScanConfig(endpoint = "https://example.test/"))) }
         val telemetry = TelemetryTableModel()
         val tls = webrtc.tls.TlsScanRunner(store, { false }, telemetry)
         val runner = RunAllController(store, ActiveTestController(store, { true }, telemetry), telemetry, tls)

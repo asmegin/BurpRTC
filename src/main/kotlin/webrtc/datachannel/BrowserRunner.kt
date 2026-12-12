@@ -2,13 +2,16 @@ package webrtc.datachannel
 
 import burp.api.montoya.MontoyaApi
 import kotlinx.serialization.json.*
+import webrtc.authz.AuthTokens
 import webrtc.bridge.ActiveTestController
+import webrtc.config.IdentityProfile
 import webrtc.config.ConfigStore
 import webrtc.telemetry.TelemetryEvent
 import webrtc.telemetry.TelemetryTableModel
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.deleteRecursively
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
@@ -25,7 +28,7 @@ class BrowserRunner(
     private val telemetry: TelemetryTableModel,
     private val api: MontoyaApi? = null
 ) {
-    inner class Live(val session: RunnerSession, val process: Process, val profile: Path, val cdp: CdpClient, val page: String) {
+    inner class Live(val session: RunnerSession, val process: Process, val profile: Path, val temporary: Boolean, val cdp: CdpClient, val page: String) {
         /** targetId → flattened child session for cross-origin iframes. */
         val children = ConcurrentHashMap<String, String>()
         val startedAt: Long = System.currentTimeMillis()
@@ -33,7 +36,6 @@ class BrowserRunner(
     }
 
     private val live = ConcurrentHashMap<String, Live>()
-    private val json = Json { ignoreUnknownKeys = true }
 
     fun sessions(): List<Live> = live.values.filter { it.alive }
     fun live(name: String): Live? = live[name]?.takeIf { it.alive }
@@ -99,11 +101,12 @@ class BrowserRunner(
         val problems = mutableListOf<String>()
         runCatching { cfg.browserRunner.validate() }.onFailure { problems += it.message.orEmpty() }
         if (browser() == null) problems += "No Chromium-based browser found. Set the browser path (Burp's bundled Chromium, Chrome or Edge)."
-        if (!cfg.injectionEnabled) problems += "Enable the browser agent in Setup so runner pages are instrumented."
-        if (cfg.browserRunner.sessions.isEmpty()) problems += "Add at least two sessions (for example a customer and an advisor)."
+        if (!cfg.injectionEnabled) problems += "Enable the browser agent in Settings so runner pages are instrumented."
+        if (cfg.browserRunner.sessions.size < 2) problems += "Add at least two sessions (for example a customer and an advisor)."
         cfg.browserRunner.sessions.forEach { s ->
             val url = CallControls.substitute(s.url, vars(s))
-            if (url.isBlank() && CallControls.parse(s.join).none { it.action == "navigate" }) problems += "Session '${s.name}' needs a start URL or a navigate step in Join."
+            runCatching { runnerCookie(s, url, cfg.identities) }.onFailure { problems += "${s.name}: ${it.message}" }
+            if (url.isBlank() && runCatching { CallControls.parse(s.join) }.getOrDefault(emptyList()).none { it.action == "navigate" }) problems += "Session '${s.name}' needs a start URL or a navigate step in Join."
             else if (url.isNotBlank() && !controller.pageAllowed(url)) problems += "Session '${s.name}': $url is not allow-listed and in Burp Target scope."
         }
         if (cfg.browserRunner.sessions.none { it.room == "test" }) problems += "Optional: add a session in the test room so cross-room isolation can be observed."
@@ -113,12 +116,15 @@ class BrowserRunner(
     // ---- lifecycle ----
 
     @Synchronized fun launch(session: RunnerSession): Live {
+        session.validate()
         live(session.name)?.let { return it }
+        if (live.containsKey(session.name)) close(session.name)
         val cfg = configStore.config.browserRunner
         val url = CallControls.substitute(session.url, vars(session))
         require(url.isBlank() || controller.pageAllowed(url)) { "Start URL must be allow-listed and in Burp Target scope: $url" }
+        val cookie = runnerCookie(session, url, configStore.config.identities)
         val exe = browser() ?: throw IllegalStateException("No Chromium-based browser found; set the browser path")
-        val profile = if (cfg.keepProfiles) Path.of(System.getProperty("user.home"), ".webrtc-testsuite", "profiles", session.name.replace(Regex("[^A-Za-z0-9_.-]"), "_"))
+        val profile = if (cfg.keepProfiles) Path.of(System.getProperty("user.home"), ".webrtc-testsuite", "profiles", session.name)
             else Files.createTempDirectory("webrtc-runner-")
         Files.createDirectories(profile)
         val portFile = profile.resolve("DevToolsActivePort").toFile()
@@ -133,7 +139,13 @@ class BrowserRunner(
             "--window-size=1100,800")
         if (cfg.headless) args += "--headless=new"
         args += "about:blank"
-        val process = ProcessBuilder(args).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val process = try {
+            ProcessBuilder(args).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        } catch (e: Exception) {
+            if (!cfg.keepProfiles) removeTemporaryProfile(profile)
+            throw e
+        }
+        var connection: CdpClient? = null
         try {
             val deadline = System.currentTimeMillis() + 20000
             while (!(portFile.isFile && portFile.readLines().size >= 2)) {
@@ -143,11 +155,12 @@ class BrowserRunner(
             }
             val (port, path) = portFile.readLines().let { it[0].trim() to it[1].trim() }
             val cdp = CdpClient.connect("ws://127.0.0.1:$port$path")
+            connection = cdp
             val targets = cdp.call("Target.getTargets")["targetInfos"] as? JsonArray
             val targetId = targets?.mapNotNull { it as? JsonObject }?.firstOrNull { it.str("type") == "page" }?.str("targetId")
                 ?: cdp.call("Target.createTarget", buildJsonObject { put("url", "about:blank") }).str("targetId")!!
             val page = cdp.call("Target.attachToTarget", buildJsonObject { put("targetId", targetId); put("flatten", true) }).str("sessionId")!!
-            val result = Live(session, process, profile, cdp, page)
+            val result = Live(session, process, profile, !cfg.keepProfiles, cdp, page)
             val tag = "window.__WRTC_RUNNER_SESSION__ = ${JsonPrimitive(session.name)};"
             cdp.onEvent { method, _, params ->
                 if (method != "Target.attachedToTarget") return@onEvent
@@ -158,7 +171,6 @@ class BrowserRunner(
                         info?.str("targetId")?.let { result.children[it] = child }
                         cdp.call("Page.addScriptToEvaluateOnNewDocument", buildJsonObject { put("source", tag) }, child)
                         cdp.call("Target.setAutoAttach", buildJsonObject { put("autoAttach", true); put("waitForDebuggerOnStart", true); put("flatten", true) }, child)
-                        identityHeaders(session)?.let { cdp.call("Network.enable", sessionId = child); cdp.call("Network.setExtraHTTPHeaders", buildJsonObject { put("headers", it) }, child) }
                     }
                 }
                 runCatching { cdp.call("Runtime.runIfWaitingForDebugger", sessionId = child) }
@@ -167,46 +179,44 @@ class BrowserRunner(
             cdp.call("Network.enable", sessionId = page)
             cdp.call("Page.addScriptToEvaluateOnNewDocument", buildJsonObject { put("source", tag) }, page)
             cdp.call("Target.setAutoAttach", buildJsonObject { put("autoAttach", true); put("waitForDebuggerOnStart", true); put("flatten", true) }, page)
-            applyIdentity(result, url)
-            live[session.name] = result
+            if (cookie != null) applyCookie(result, url, cookie)
             log(session.name, "launched", "Launched ${exe.name} for session '${session.name}' (${session.role}, room ${session.room}) via proxy ${proxy()}")
             if (url.isNotBlank()) cdp.call("Page.navigate", buildJsonObject { put("url", url) }, page)
+            live[session.name] = result
             return result
         } catch (t: Throwable) {
+            runCatching { connection?.close() }
             process.destroyForcibly()
+            if (!cfg.keepProfiles) process.onExit().thenRun { removeTemporaryProfile(profile) }
             throw t
         }
     }
 
-    private fun identity(session: RunnerSession) = configStore.config.identities.firstOrNull { it.name == session.identity && session.identity.isNotBlank() }
-
-    private fun identityHeaders(session: RunnerSession): JsonObject? = identity(session)?.headers?.filterKeys { !it.equals("cookie", true) && !it.equals("host", true) }
-        ?.takeIf { it.isNotEmpty() }?.let { headers -> buildJsonObject { headers.forEach { (k, v) -> put(k, v) } } }
-
-    /** Identity cookies become browser cookies for the start URL; other headers are sent with every request. */
-    private fun applyIdentity(live: Live, url: String) {
-        val profile = identity(live.session) ?: return
-        identityHeaders(live.session)?.let { live.cdp.call("Network.setExtraHTTPHeaders", buildJsonObject { put("headers", it) }, live.page) }
-        val cookie = profile.headers.entries.firstOrNull { it.key.equals("cookie", true) }?.value ?: return
-        if (url.isBlank()) return
+    private fun applyCookie(live: Live, url: String, cookie: String) {
         val cookies = buildJsonArray {
             cookie.split(';').map { it.trim() }.filter { it.contains('=') }.forEach { pair ->
-                add(buildJsonObject { put("name", pair.substringBefore('=')); put("value", pair.substringAfter('=')); put("url", url) })
+                add(buildJsonObject { put("name", pair.substringBefore('=')); put("value", pair.substringAfter('=')); put("url", url); put("secure", url.startsWith("https://")) })
             }
         }
         live.cdp.call("Network.setCookies", buildJsonObject { put("cookies", cookies) }, live.page)
     }
 
-    fun close(name: String) {
+    // Only directories allocated by createTempDirectory are eligible. Never follow symlinks.
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    private fun removeTemporaryProfile(path: Path) {
+        runCatching { path.deleteRecursively() }.onFailure { api?.logging()?.logToError("Profile cleanup failed: ${it.message}") }
+    }
+
+    @Synchronized fun close(name: String) {
         val session = live.remove(name) ?: return
         runCatching { session.cdp.call("Browser.close", timeoutMs = 3000) }
         runCatching { session.cdp.close() }
         if (!session.process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) session.process.destroyForcibly()
-        if (!configStore.config.browserRunner.keepProfiles) runCatching { session.profile.toFile().deleteRecursively() }
+        if (session.temporary) session.process.onExit().thenRun { removeTemporaryProfile(session.profile) }
         log(name, "closed", "Closed runner session '$name'")
     }
 
-    fun closeAll() = live.keys.toList().forEach(::close)
+    @Synchronized fun closeAll() = live.keys.toList().forEach(::close)
 
     // ---- driving ----
 
@@ -302,4 +312,20 @@ class BrowserRunner(
     }
 
     private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+}
+
+/** A browser-wide header override also reaches unrelated subresources and frames. */
+internal fun runnerCookie(session: RunnerSession, url: String, identities: List<IdentityProfile>): String? {
+    if (session.identity.isBlank()) return null
+    val identity = identities.singleOrNull { it.name == session.identity }
+        ?: throw IllegalArgumentException("Choose a unique saved identity for ${session.name}")
+    val origin = AuthTokens.origin(url)
+    require(origin != null && (identity.origins.isEmpty() || identity.origins.any { AuthTokens.origin(it) == origin })) {
+        "The session needs a start URL permitted by the identity's origins"
+    }
+    require(identity.headers.keys.all { it.equals("cookie", true) || it.equals("host", true) }) {
+        "Browser sessions support cookies only. Sign in through the browser for header-based accounts."
+    }
+    return identity.headers.entries.singleOrNull { it.key.equals("cookie", true) }?.value?.takeIf { it.isNotBlank() }
+        ?: throw IllegalArgumentException("The selected browser identity needs a Cookie header")
 }

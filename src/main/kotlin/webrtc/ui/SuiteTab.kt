@@ -13,7 +13,6 @@ import webrtc.tls.TlsScanRunner
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
-import java.awt.FlowLayout
 import java.awt.event.ActionEvent
 import javax.swing.*
 
@@ -36,6 +35,7 @@ class SuiteTab(
     dcRunner: webrtc.datachannel.DcSuiteRunner? = null,
     browserRunner: webrtc.datachannel.BrowserRunner? = null,
     dcResults: webrtc.datachannel.DcResultStore? = null,
+    bridgeReady: () -> Boolean = { true },
     onConfigSaved: () -> Unit
 ) : JPanel(BorderLayout()) {
 
@@ -44,6 +44,7 @@ class SuiteTab(
     private val cards = JPanel(CardLayout())
     private val factories = linkedMapOf<String, () -> JComponent>()
     private val screens = linkedMapOf<String, JComponent>()
+    private var settingsPanel: ConfigPanel? = null
     private val navigation = linkedMapOf<String, JButton>()
     var selectedScreenId: String = "scan"
         private set
@@ -74,10 +75,17 @@ class SuiteTab(
             automaticInvites = { continueRun, emit -> authzPanel.runInvites(continueRun, emit) },
             automaticArtifacts = { continueRun, emit -> authzPanel.runArtifacts(continueRun, emit) },
             dataChannelRunner = dcRunner)
+
+        fun openSettings(page: SettingsPage) {
+            navigate("setup")
+            settingsPanel?.select(page)
+        }
         val navList = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS); putClientProperty("webrtc.role", "canvas") }
+        val groups = linkedMapOf<JLabel, MutableList<JButton>>()
         fun group(title: String) {
             navList.add(Box.createVerticalStrut(16))
             navList.add(JLabel(title.uppercase()).apply {
+                groups[this] = mutableListOf()
                 putClientProperty("webrtc.role", "muted")
                 border = BorderFactory.createEmptyBorder(0, 12, 6, 0)
             })
@@ -101,17 +109,20 @@ class SuiteTab(
                 toolTipText = description
                 addActionListener { navigate(id) }
             }
+            groups.values.last().add(button)
             navigation[id] = button
             navList.add(button); navList.add(Box.createVerticalStrut(3))
         }
         group("Workspace")
-        screen("scan", "Scan All", "Choose what to run. Your selection is saved, with every scan enabled by default.") { RunAllPanel(orchestrator, configStore) }
-        screen("setup", "Setup", "Enable the browser agent, choose allowed hosts, and configure your test identities.") { ConfigPanel(api, configStore, onConfigSaved) }
+        screen("scan", "Scan All", "Choose checks to run. Your selection saves automatically.") { RunAllPanel(orchestrator, configStore, bridgeReady, { activeTests.agents().size }) { openSettings(SettingsPage.GENERAL) } }
+        screen("setup", "Settings", "Manage the agent, allowed hosts and shared defaults. Select a section to edit its settings.") {
+            ConfigPanel(api, configStore, dcRunner != null, onConfigSaved).also { settingsPanel = it }
+        }
         screen("evidence", "Evidence", "Browse captured events and inspect their full details. Filter by URL, type, or content.") { TelemetryPanel(telemetry, activeTests) }
         screen("report", "Report", "Build and export a report from captured evidence and completed tests.") { FindingsPanel(orchestrator, configStore, telemetry, authzPanel.model, assessments.store) }
         group("Tests")
-        screen("security", "Security checks", "Review captured evidence and run STUN / TURN and scenario checks with the built-in runners.") { AssessmentPanel(configStore, assessments) }
-        screen("tls", "TLS tests", "Check the certificates, protocols, and ciphers of a selected HTTPS, WSS, or TURN TLS listener.") { TlsScanPanel(configStore, telemetry, tlsRunner) }
+        screen("security", "Security checks", "Review captured evidence and run STUN / TURN and scenario checks with the built-in runners.") { AssessmentPanel(configStore, assessments, ::openSettings) }
+        screen("tls", "TLS tests", "Check the certificates, protocols, and ciphers of a selected HTTPS, WSS, or TURN TLS listener.") { TlsScanPanel(configStore, telemetry, tlsRunner) { openSettings(SettingsPage.TLS) } }
         screen("access", "Access control", "Capture sessions, set customer / advisor roles, compare access, and test meeting links, documents and recordings.") { authzPanel }
         if (canaries != null) screen("canaries", "XSS canaries", "Place self-reporting canaries in chat, names and file names to prove stored XSS in the advisor or customer view.") {
             CanaryPanel(canaries, activeTests, telemetry, collaboratorAvailable)
@@ -121,15 +132,45 @@ class SuiteTab(
         screen("data", "Data channels", "Send bounded test payloads through a live data channel and inspect the results.") { DataChannelFuzzPanel(configStore, activeTests, telemetry) }
         if (dcRunner != null && browserRunner != null && dcResults != null)
             screen("dcrunner", "Data channel runner", "Run paired-session DataChannel tests: discovery, Colibri message fuzzing, size boundaries, authorization, replay, load and transport comparison, verified at the recipients.") {
-                DataChannelRunnerPanel(configStore, activeTests, dcRunner, browserRunner, dcResults, telemetry)
+                DataChannelRunnerPanel(configStore, activeTests, dcRunner, browserRunner, dcResults, telemetry, ::openSettings)
             }
         screen("ice", "STUN & TURN", "Gather ICE candidates in the selected page using a specific server or host candidates only.") { IceProbePanel(configStore, activeTests, telemetry) }
         screen("loop", "Negotiation loop", "Run a bounded offer / answer loop on local throwaway peer connections.") { SignalingFloodPanel(configStore, activeTests, telemetry) }
         group("Tools")
         screen("external", "External commands", "Generate editable Linux / Bash commands to copy and run in your own terminal.") { ExternalTestsPanel(configStore, telemetry) }
 
+        val filter = JTextField().apply {
+            accessibleContext.accessibleName = "Filter screens"
+            toolTipText = "Filter screens by name. Enter opens the first match. Escape clears the filter."
+        }
+        AutoSave.watch(filter) {
+            groups.forEach { (heading, buttons) ->
+                buttons.forEach { it.isVisible = it.text.contains(filter.text.trim(), ignoreCase = true) }
+                heading.isVisible = buttons.any { it.isVisible }
+            }
+            navList.revalidate()
+            navList.repaint()
+        }
+        filter.addActionListener {
+            val match = navigation.entries.firstOrNull { it.value.isVisible } ?: return@addActionListener
+            filter.text = ""
+            navigate(match.key)
+            match.value.requestFocusInWindow()
+        }
+        filter.getInputMap().put(KeyStroke.getKeyStroke("ESCAPE"), "clear")
+        filter.actionMap.put("clear", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) { filter.text = "" }
+        })
         val injectionStatus = JLabel().apply { putClientProperty("webrtc.role", "muted") }
-        fun updateStatus() { injectionStatus.text = if (configStore.config.injectionEnabled) "●  Browser agent enabled" else "○  Browser agent disabled" }
+        fun updateStatus() {
+            injectionStatus.text = when {
+                !configStore.config.injectionEnabled -> "○  Browser agent disabled"
+                !bridgeReady() -> "○  Bridge unavailable"
+                configStore.config.hostAllowList.isEmpty() -> "○  No allowed hosts"
+                else -> "●  Browser agent enabled"
+            }
+        }
+        UiKit.refreshWhileShowing(this, ::updateStatus)
         updateStatus()
         configStore.onChange { SwingUtilities.invokeLater { updateStatus() } }
         val sidebar = JPanel(BorderLayout()).apply {
@@ -140,7 +181,8 @@ class SuiteTab(
                 putClientProperty("webrtc.role", "canvas")
                 border = BorderFactory.createEmptyBorder(0, 10, 2, 0)
                 add(JLabel("BurpRTC").apply { putClientProperty("webrtc.role", "heading") }, BorderLayout.NORTH)
-                add(JLabel("Testing workspace").apply { putClientProperty("webrtc.role", "muted") }, BorderLayout.SOUTH)
+                add(JLabel("Filter screens").apply { labelFor = filter; putClientProperty("webrtc.role", "muted") }, BorderLayout.CENTER)
+                add(filter, BorderLayout.SOUTH)
             }, BorderLayout.NORTH)
             add(UiKit.scroll(navList), BorderLayout.CENTER)
             add(JPanel(BorderLayout(0, 5)).apply {
@@ -165,6 +207,7 @@ class SuiteTab(
     /** Screens are created once on first use, preserving edits and results when navigating. */
     fun navigate(id: String) {
         val factory = factories[id] ?: return
+        if (selectedScreenId == "setup") settingsPanel?.flush()
         if (!screens.containsKey(id)) { val screen = factory(); screens[id] = screen; cards.add(screen, id) }
         selectedScreenId = id
         (cards.layout as CardLayout).show(cards, id)

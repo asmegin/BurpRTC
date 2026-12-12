@@ -95,7 +95,7 @@ object UiKit {
             component.alignmentX = Component.LEFT_ALIGNMENT
             component.maximumSize = Dimension(Int.MAX_VALUE, component.preferredSize.height)
             // Disclosures need to grow after being opened.
-            if (component is JPanel) component.maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+            if (component is JPanel || component is JTextArea) component.maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
             if (i > 0) add(Box.createVerticalStrut(12))
             add(component)
         }

@@ -30,7 +30,7 @@ internal class BridgeHttpServer(
         4, 4, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(32),
         { task -> Thread(task, "webrtc-bridge-worker").apply { isDaemon = true } }
     )
-    val port: Int get() = listener.localPort
+    val listening: Boolean get() = !closed && listener.isBound && !listener.isClosed
 
     init {
         try {

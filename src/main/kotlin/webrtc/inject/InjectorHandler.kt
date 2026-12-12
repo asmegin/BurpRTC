@@ -7,6 +7,7 @@ import burp.api.montoya.http.handler.HttpResponseReceived
 import burp.api.montoya.http.handler.RequestToBeSentAction
 import burp.api.montoya.http.handler.ResponseReceivedAction
 import burp.api.montoya.http.message.responses.HttpResponse
+import webrtc.bridge.BridgeEndpoint
 import webrtc.config.ConfigStore
 import webrtc.config.WebRtcConfig
 import webrtc.scope.ScopeGate
@@ -23,6 +24,7 @@ class InjectorHandler(
     private val api: MontoyaApi,
     private val configStore: ConfigStore,
     private val scope: ScopeGate,
+    private val bridgeReady: (WebRtcConfig) -> Boolean,
     private val requests: RequestCatalog? = null,
     private val capture: webrtc.workflow.RtcCapture? = null,
     private val sessions: webrtc.authz.SessionCatalog? = null,
@@ -85,9 +87,18 @@ class InjectorHandler(
         if (!scope.inScope(url)) return ResponseReceivedAction.continueWith(resp)
 
         val contentType = resp.headerValue("Content-Type") ?: ""
-        if (!contentType.contains("text/html", ignoreCase = true)) {
+        if (!contentType.substringBefore(';').trim().equals("text/html", ignoreCase = true)) {
             return ResponseReceivedAction.continueWith(resp)
         }
+
+        // Do not relax any policy if the bridge configuration or agent is unusable.
+        if (!bridgeReady(cfg)) return ResponseReceivedAction.continueWith(resp)
+        val agent = try {
+            buildAgentScript(cfg, url)
+        } catch (e: Exception) {
+            api.logging().logToError("[inject] agent unavailable: ${e.message}")
+            null
+        } ?: return ResponseReceivedAction.continueWith(resp)
 
         var out: HttpResponse = resp
         if (cfg.stripCsp) {
@@ -101,8 +112,6 @@ class InjectorHandler(
                 out = out.withAddedHeader(policy.name(), ancestors)
             }
         }
-
-        val agent = buildAgentScript(cfg, url) ?: return ResponseReceivedAction.continueWith(out)
 
         var bodyStr = out.bodyToString()
         if (cfg.stripCsp) bodyStr = metaCspRegex.replace(bodyStr, "")
@@ -127,7 +136,8 @@ class InjectorHandler(
             if (!f.isFile) { api.logging().logToError("[inject] agent JS not found: ${cfg.agentJsPath}"); return null }
             f.readText(StandardCharsets.UTF_8)
         }
-        val bridgeBase = "http://${cfg.bridgeHost}:${cfg.bridgePort}"
+        require(agentSrc.isNotBlank()) { "Agent script is empty" }
+        val bridgeBase = "http://${BridgeEndpoint.authority(cfg)}"
         val session = configStore.bridgeSessions.issue(frame)
         val cfgJs = """
             window.__WRTC_CFG__ = {
@@ -138,16 +148,13 @@ class InjectorHandler(
         return "\n<script>\n$cfgJs\n$agentSrc\n</script>\n"
     }
 
-    private fun indexOfIgnoreCase(haystack: String, needle: String): Int =
-        haystack.indexOf(needle, ignoreCase = true)
-
     /**
      * Before the first <script> inside <head>, so the agent hooks RTCPeerConnection,
      * createDataChannel and WebSocket before application code runs; otherwise before
      * </head>. Meta charset and other leading head elements stay ahead of the agent.
      */
     private fun injectionPoint(body: String): Int {
-        val head = indexOfIgnoreCase(body, "</head>")
+        val head = body.indexOf("</head>", ignoreCase = true)
         if (head < 0) return -1
         val script = Regex("<script[\\s>]", RegexOption.IGNORE_CASE).find(body)?.range?.first ?: -1
         return if (script in 0 until head) script else head

@@ -13,14 +13,12 @@ configuration (Module 0), persisted in the Burp project file.
 
 ## Current status
 
-**Version 1.3.3.** `build/libs/burprtc-all.jar` bundles browser agent
-**1.3.3** and the optional SSLyze adapter. STUN/TURN tests, HTTP/WebSocket
+**Version 1.3.4.** `build/libs/burprtc-all.jar` bundles browser agent
+**1.3.4** and the optional SSLyze adapter. STUN/TURN tests, HTTP/WebSocket
 scenarios, the default TLS engine and the DataChannel runner run on the JVM
 inside Burp; Python is needed only if you choose the SSLyze engine.
-Validated: **212 JVM tests passed**, with two opt-in tests skipped by default (the
-SSLyze integration test and the live browser-runner test), and **55 agent tests**
-passed. The DataChannel runner is tested end to end against simulated pages and a
-simulated bridge.
+The default tests use simulated pages and a simulated bridge. Live browser and
+SSLyze integration tests are opt-in.
 
 Real-browser checks (Microsoft Edge / Chromium):
 
@@ -32,6 +30,22 @@ Real-browser checks (Microsoft Edge / Chromium):
   evaluate and close.
 
 The runner has not yet been exercised against a live Jitsi / LiveBank deployment.
+
+### 1.3.4 — shared settings and safer project handling
+
+- Press **Ctrl+2** for Settings or use the sidebar filter. Scan All reports live
+  page counts and missing setup steps. Switching the checklist preset preserves
+  scan choices, issue preferences and the selected TLS engine.
+- The bridge validates both paths and its loopback address. If binding fails or
+  the script is unavailable, the extension leaves the response and CSP intact.
+- Saved budgets of 16 SDP cases survive project reloads. DataChannel byte limits
+  retain the exact value when edited.
+- Local payload and bridge log paths apply only to the current session. A project
+  cannot supply those paths. Browser identities support cookies for the start URL
+  and respect configured origins. Sign in manually for accounts needing custom
+  headers. Changing profile retention affects future launches.
+- Session names must be unique ignoring case. Spaces now stay in profile directory
+  names, so sessions with spaces may need a fresh login.
 
 ### 1.3.3 — security hardening
 
@@ -47,7 +61,7 @@ The runner has not yet been exercised against a live Jitsi / LiveBank deployment
 
 ### 1.3.1 — custom fuzz payloads and DataChannel Burp issues
 
-**Payload choice for message fuzzing.** Set it in *Suite settings → Message fuzzing
+**Payload choice for message fuzzing.** Set it in *Settings → Data channels → Message fuzzing
 payloads*:
 
 - **Automatic** (default): the generated cases described under 1.3.0.
@@ -190,8 +204,8 @@ one case at a time, so the case that broke the session is found.
 - The browser is Burp's bundled Chromium, Chrome or Edge, routed through the Burp
   proxy listener, with fake camera and microphone and a persistent or temporary
   profile.
-- Every frame is tagged with the session name before page scripts run, and Setup
-  identities are applied (cookies and headers).
+- Every frame is tagged with the session name before page scripts run, and optional saved cookie
+  identities apply to the start URL.
 - Call controls are per session: Join, Leave, Hang up, Remove and an endpoint
   expression.
 - Each control is a script of steps: `navigate`, `click`, `fill`, `wait`,
@@ -306,7 +320,7 @@ with evidence and deduplicated: executed canaries, Collaborator callbacks, likel
 access violations, capture left on, wildcard postMessage with token data,
 Permissions-Policy and Referrer issues, failed security checks and weak TLS
 listeners. Generic header issues that Burp's scanner already raises are not
-duplicated. Toggle in Setup ("Add WebRTC findings to Burp's Issues list").
+duplicated. Toggle in Settings → General ("Add WebRTC findings to Burp's Issues list").
 
 **Report and coverage corrections.** TURN authentication and relay-abuse coverage
 text now describes the existing TRN-02/04/05 backends. Security-check outcomes
@@ -354,7 +368,7 @@ The extension opens on **Scan All** and uses grouped sidebar navigation:
 
 | Group | Screens |
 |---|---|
-| Workspace | Scan All, Setup, Evidence, Report |
+| Workspace | Scan All, Settings, Evidence, Report |
 | Tests | Security checks, TLS tests, Access control, SDP rules, SDP fuzzing, Data channels, STUN & TURN, Negotiation loop |
 | Tools | External commands |
 
@@ -1358,21 +1372,25 @@ candidates rather than features promised for the initial tab.
 
 ## Configuration is mostly automatic
 
-The **Setup** screen keeps the usual settings visible:
+**Settings** (Ctrl+2) groups the shared options. In the sidebar, type a
+screen name and press Enter to open the first match. Escape clears the filter.
 
-- **Browser agent** — enable injection, host allow-list, strip CSP. This is all most
-  engagements need.
-- **Access control identities & identifiers** — expandable account and identifier settings.
-- **Advanced (auto-configured)** — bridge address, bridge port, collect/command
-  paths and the agent override are in the **Advanced · local bridge & agent override**
-  expandable section and have working defaults. **Restore recommended defaults**
-  resets them in one click.
+| Section | What to configure |
+|---|---|
+| General | Allowed hostnames, agent switch, CSP, Burp issues and guidance preset. Advanced contains the loopback bridge and agent override. |
+| Identities | Optional saved account profiles and identifier keys. |
+| TLS | Engine, timeout, Python executable and SSLyze options. Choose the listener on **TLS tests**. |
+| Servers | Optional listener, account, peer and timeout overrides for Security checks. |
+| Scenarios | HTTP and WebSocket scenarios for Security checks. |
+| Browser | Browser and proxy overrides, headless mode and profile retention. Blank path and proxy fields use automatic detection. |
+| Data channels | Runner families, message options, budgets and application expectations. |
 
-Every setting has a **"?" help button** that explains it in plain English with an
-example (including example pentest payloads). **Check configuration** validates
-the current settings and reports any problems in plain English (empty allow-list
-while injection is on, bad port, unparseable identities JSON, a missing agent
-override file, …). Changes save automatically; unfinished identities keep the last valid value.
+General and Identities save automatically. Pasted URLs require confirmation before
+their hostnames are used. Each hostname includes its subdomains, and the full URL
+must be in Burp Target scope. The other sections have independent Save buttons.
+An unfinished scenario does not prevent saving server settings. **Check configuration**
+validates the agent, bridge and identities. Invalid edits retain the last valid
+bridge settings or identities.
 
 The browser agent ships **inside the jar** as a classpath resource, so there is
 no agent path to configure — leave **Advanced → Agent JS override** blank and the
@@ -1404,9 +1422,9 @@ clearly marks anything it skipped and why. Export the results from **Report**.
 
 | Module | Sub-tab | What it does |
 |--------|---------|--------------|
-| Scan All | Scan All | Persisted all-on scan selection and presets (generic / video banking); runs checked reviews (including the original-header and browser-security review), browser and capture checks, TLS, M5, meeting links, documents & recordings and Security checks; enables saved M3 rules for the next negotiation. |
-| M0 Config + detectors | Setup | Host allow-list, bridge settings, identity profiles, identifier map; protocol-agnostic SDP/ICE/private-IP/candidate detectors (T3–T5). |
-| M1 Injector + CSP | (Config) | Injects the bundled browser agent before `</head>` on allow-listed, in-scope HTML and strips CSP except enforced `frame-ancestors`, preserving the original framing policy. Controlled from Config. |
+| Scan All | Scan All | Persists scan selection and runs checked reviews (including the original-header and browser-security review), browser and capture checks, TLS, M5, meeting links, documents & recordings and Security checks; enables saved M3 rules for the next negotiation. |
+| M0 Config + detectors | Settings | Host allow-list, bridge settings, identity profiles, identifier map; protocol-agnostic SDP/ICE/private-IP/candidate detectors (T3–T5). |
+| M1 Injector + CSP | Settings | Injects the bundled browser agent before `</head>` on allow-listed, in-scope HTML and strips CSP except enforced `frame-ancestors`, preserving the original framing policy. Controlled from Settings → General. |
 | M2 Telemetry bridge | Evidence | Embedded loopback HTTP server; agent beacons SDP / ICE (private-IP flagged) / DTLS-SRTP cipher / DataChannel / `stats-snapshot` / `dtls-cert` events. Imports a `chrome://webrtc-internals` dump and cross-checks candidates, ciphers and codecs; **Capture live stats** forces a fresh snapshot. |
 | M3 SDP mutation | SDP rules | Scope-gated incoming/outgoing SDP edits, persisted rules, before/after evidence, and browser acceptance/rejection telemetry. |
 | M3+ SDP fuzz | SDP fuzzing | Mutates every line of the latest observed SDP with malformed/known payloads and bounded size/overflow variants, then records accepted vs rejected on a throwaway peer. Local parse only, no packets sent. |
@@ -1419,7 +1437,7 @@ clearly marks anything it skipped and why. Export the results from **Report**.
 | External commands | External commands | Generates Linux/Bash commands for ten external RTC tools from telemetry and Config; Ready/Missing states, editable commands, Markdown and TURNt-config export. Generates text only. |
 | TLS tests | TLS tests | Scope-gated TLS-over-TCP scan of one saved signaling or TURN listener with the built-in JVM engine (default) or the optional SSLyze engine; Scan All inclusion, M7 evidence and Burp issues. |
 | M7 Findings | Report | Point-form methodology checklist followed by twelve evidence areas, per-test states, authorization, meeting-link and document replay rows, security-check outcomes and explicit external/manual next steps; configuration/module analysis and CSV retained. Passive, credentials intact. |
-| Burp issues | (Target → Issues) | Deduplicated WebRTC findings added to Burp's Issues list with evidence; toggle in Setup. |
+| Burp issues | (Target → Issues) | Deduplicated WebRTC findings added to Burp's Issues list with evidence; toggle in Settings → General. |
 
 ## Build
 
@@ -1432,7 +1450,7 @@ output pipes open:
 cmd.exe /c "gradlew.bat shadowJar --offline --console=plain --no-daemon"
 ```
 
-Output: `build/libs/webrtc-testsuite-all.jar` (the agent is copied into the jar
+Output: `build/libs/burprtc-all.jar` (the agent is copied into the jar
 by `processResources`, so a rebuild always ships the current agent).
 
 The telemetry bridge uses `java.net.ServerSocket`, so it also runs in Burp's
@@ -1450,11 +1468,11 @@ node --test agent/webrtc-agent.test.cjs agent/active-tests.test.cjs
 ## Load in Burp
 
 1. Extensions → Installed → Add → Extension type **Java** → select the jar.
-2. Output shows `WebRTC Test Suite v1.2.0 loaded`; a **WebRTC** suite tab appears.
+2. Output shows `BurpRTC v1.3.4 loaded` and a **BurpRTC** suite tab appears.
 
 ## Use
 
-1. **Setup:** check **Enable agent injection**, add the app host(s) to the
+1. In **Settings → General**, check **Enable agent injection**, add the app host(s) to the
    allow-list. Changes save automatically. The advanced settings (bridge, paths, agent override) are
    auto-configured — leave them collapsed. Define identity profiles and
    identifier keys as needed for the authz matrix. Use the **"?"** buttons for a
@@ -1463,7 +1481,7 @@ node --test agent/webrtc-agent.test.cjs agent/active-tests.test.cjs
 2. Add the target to Burp **Target scope**.
 3. Browse the app through Burp → the bundled agent is injected, CSP restrictions stripped except enforced `frame-ancestors`.
 4. Join a call → **Evidence** fills with SDP, ICE (PRIVATE flag), cipher.
-5. Right-click any request → **WebRTC: Run authz matrix** → results in **Access control**.
+5. Right-click any request → **BurpRTC: Run authz matrix** → results in **Access control**.
 6. Open **External commands** to copy ready Linux/Bash commands for the external RTC
    tools, or export the Markdown guide and a TURNt configuration file. Commands are
    generated, not executed.
@@ -1472,9 +1490,8 @@ node --test agent/webrtc-agent.test.cjs agent/active-tests.test.cjs
 8. For advisor / customer applications, open **XSS canaries**, generate a canary per
    injection point (chat, display name, file name) and place it as the customer;
    view it as the advisor. In **Access control**, set each session's Role.
-9. In **Scan All**, pick a preset or select scans (all checked by default), then click
-   **Scan selected**. **Security checks** has optional listener/account/echo-peer
-   inputs and saved scenario execution; nothing needs installing.
+9. In **Scan All**, review the selected scans (all checked by default), then click
+   **Scan selected**. For overrides, use **Settings → Servers** or **Settings → Scenarios**.
 
 ## SDP mutation (M3)
 
@@ -1573,6 +1590,6 @@ Contributor working notes (the Gradle `--no-daemon` requirement, the test
 commands above, versioning, and telemetry conventions) are kept in a local
 `AGENTS.md` that is not published to the repository.
 
-Beginner-friendly UX runs through the whole tool: Setup auto-fills the
+Beginner-friendly UX runs through the whole tool: Settings auto-fills the
 advanced settings and hides them behind a toggle, every setting has a plain-English
 "?" help button with an example, and the Scan All tab ties the modules together.

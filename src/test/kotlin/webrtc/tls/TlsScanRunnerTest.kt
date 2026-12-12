@@ -87,10 +87,9 @@ class TlsScanRunnerTest {
             assertFailsWith<IllegalArgumentException>(target) { TlsTarget.parse(target) }
     }
 
-    @Test fun `config persists with disabled run all by default`() {
+    @Test fun `TLS settings persist across reloads`() {
         val store = store()
-        assertFalse(store.config.tlsScan.includeInRunAll)
-        store.save(store.config.copy(tlsScan = config.copy(pythonExecutable = "C:/Python folder/python.exe", includeInRunAll = true)))
+        store.save(store.config.copy(tlsScan = config.copy(pythonExecutable = "C:/Python folder/python.exe")))
         assertEquals(store.config.tlsScan, store.load().tlsScan)
     }
 

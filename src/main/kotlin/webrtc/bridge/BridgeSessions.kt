@@ -24,14 +24,26 @@ class BridgeSessions {
         // unguessable per-injection token plus the same-origin check still isolate
         // pages and block cross-origin/DNS-rebinding callers.
         val sessionOrigin = originOf(session.frame)
-        if (originOf(frame) != sessionOrigin || origin != sessionOrigin || agent.isBlank() || agent.length > 160) return false
-        if (session.agent == null) session.agent = agent
+        if (sessionOrigin.isEmpty() || originOf(frame) != sessionOrigin || origin != sessionOrigin || agent.isBlank() || agent.length > 160) return false
+        if (session.agent == null) {
+            // A second injection must not take over an existing page's pending jobs.
+            if (sessions.values.any { it.agent == agent }) return false
+            session.agent = agent
+        }
         return session.agent == agent
     }
     @Synchronized fun acceptsOrigin(token: String, origin: String): Boolean =
-        sessions[token]?.let { origin == originOf(it.frame) && it.created.plusSeconds(43200).isAfter(Instant.now()) } == true
+        sessions[token]?.let { origin.isNotEmpty() && origin == originOf(it.frame) && it.created.plusSeconds(43200).isAfter(Instant.now()) } == true
     @Synchronized fun clear() = sessions.clear()
     companion object {
-        fun originOf(frame: String): String = runCatching { URI(frame).let { "${it.scheme}://${it.rawAuthority}" } }.getOrDefault("")
+        fun originOf(frame: String): String {
+            val uri = runCatching { URI(frame) }.getOrNull() ?: return ""
+            val scheme = uri.scheme?.lowercase() ?: return ""
+            val host = uri.host?.lowercase() ?: return ""
+            if (scheme !in setOf("http", "https") || uri.userInfo != null || uri.port > 65535) return ""
+            val defaultPort = if (scheme == "https") 443 else 80
+            val suffix = if (uri.port == -1 || uri.port == defaultPort) "" else ":${uri.port}"
+            return "$scheme://$host$suffix"
+        }
     }
 }

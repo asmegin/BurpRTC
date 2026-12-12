@@ -5,7 +5,6 @@ import webrtc.config.ScanModule
 import webrtc.config.ScanPlan
 import java.awt.BorderLayout
 import java.awt.Dimension
-import java.awt.FlowLayout
 import javax.swing.*
 import javax.swing.table.AbstractTableModel
 
@@ -32,9 +31,9 @@ class ScanSelectionPanel(private val store: ConfigStore) : JPanel(BorderLayout()
 
     init {
         table.columnModel.getColumn(0).apply { maxWidth = 52; preferredWidth = 52 }
-        table.columnModel.getColumn(1).preferredWidth = 200
+        table.columnModel.getColumn(1).apply { minWidth = 185; preferredWidth = 210 }
         table.columnModel.getColumn(2).preferredWidth = 650
-        table.putClientProperty("webrtc.wrapColumns", listOf(2))
+        table.putClientProperty("webrtc.wrapColumns", listOf(1, 2))
         table.putClientProperty("webrtc.rowHeight", 48)
         add(JScrollPane(table).apply { preferredSize = Dimension(850, 517) }, BorderLayout.CENTER)
         add(UiKit.toolbar(UiKit.quiet(all), UiKit.quiet(none), count), BorderLayout.SOUTH)
