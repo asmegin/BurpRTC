@@ -1,10 +1,12 @@
 package webrtc.tls
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import webrtc.config.ConfigStore
 import webrtc.scope.ScopeGate
 import webrtc.telemetry.TelemetryEvent
 import webrtc.telemetry.TelemetryTableModel
+import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
@@ -23,8 +25,25 @@ class TlsScanRunner(
     private val nanoTime: () -> Long = System::nanoTime
 ) : AutoCloseable {
     data class Outcome(val status: String, val detail: String, val result: JsonObject? = null)
+    data class EnvironmentStatus(
+        val configuredPython: String,
+        val resolvedPython: String?,
+        val pythonVersion: String?,
+        val pythonSupported: Boolean?,
+        val venvExists: Boolean,
+        val sslyzeReady: Boolean?,
+        val sslyzeEngine: String?,
+        val detail: String
+    )
+    @Serializable
+    private data class TlsScanPayload(
+        val hostname: String,
+        val port: Int,
+        val protocol: String,
+        val vulnerabilityChecks: Boolean
+    )
     private class Aborted(val status: String, message: String) : Exception(message)
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val gate = Any()
     @Volatile private var busy = false
     @Volatile private var stopped = false
@@ -44,6 +63,84 @@ class TlsScanRunner(
         val key = MessageDigest.getInstance("SHA-256").digest(config.pythonExecutable.toByteArray())
             .take(8).joinToString("") { "%02x".format(it) }
         return root.resolve("sslyze-6.3.1-$key")
+    }
+
+    /** Filesystem-only lookup for the configured Python interpreter (no subprocess launched). */
+    fun detectPythonExecutable(configured: String): Path? {
+        val trimmed = configured.trim()
+        if (trimmed.isEmpty()) return null
+        val direct = runCatching { Path.of(trimmed) }.getOrNull()
+        if (direct != null && direct.nameCount > 1) return direct.takeIf { Files.isRegularFile(it) }
+        val windows = System.getProperty("os.name").orEmpty().startsWith("Windows")
+        val names = buildList {
+            add(trimmed)
+            if (windows && !trimmed.endsWith(".exe", ignoreCase = true)) add("$trimmed.exe")
+            if (trimmed == "python") {
+                add("python3")
+                if (windows) add("python3.exe")
+            }
+        }
+        val pathEntries = System.getenv("PATH").orEmpty().split(File.pathSeparatorChar).filter { it.isNotBlank() }
+        for (dir in pathEntries) {
+            for (name in names) {
+                val candidate = runCatching { Path.of(dir, name) }.getOrNull() ?: continue
+                if (Files.isRegularFile(candidate)) return candidate
+            }
+        }
+        return null
+    }
+
+    /** Instant filesystem-only check for UI status display without spawning Python. */
+    fun quickEnvironmentStatus(config: TlsScanConfig): EnvironmentStatus {
+        val resolved = detectPythonExecutable(config.pythonExecutable)?.toString()
+        val venvExists = Files.isRegularFile(Path.of(python(config)))
+        val detail = when {
+            venvExists -> "Managed SSLyze environment found (click Detect Python / Check runtime to verify)"
+            resolved != null -> "Python found at $resolved; SSLyze not installed yet"
+            else -> "Python executable '${config.pythonExecutable}' not found on PATH; configure in Settings → TLS"
+        }
+        return EnvironmentStatus(config.pythonExecutable, resolved, null, null, venvExists, if (venvExists) null else false, null, detail)
+    }
+
+    /** Probes the configured Python version (3.10+ required) and managed SSLyze availability without network calls. */
+    fun probeEnvironment(config: TlsScanConfig): EnvironmentStatus {
+        runCatching { config.validate() }.onFailure {
+            return EnvironmentStatus(config.pythonExecutable, null, null, false, false, false, null, it.message ?: "Invalid TLS settings")
+        }
+        val resolved = detectPythonExecutable(config.pythonExecutable)?.toString()
+        val venvExists = Files.isRegularFile(Path.of(python(config)))
+        synchronized(gate) {
+            if (closed || busy) return quickEnvironmentStatus(config).copy(detail = "TLS runner is busy; wait for the active task to finish")
+            busy = true; stopped = false
+        }
+        return try {
+            val deadline = nanoTime() + TimeUnit.SECONDS.toNanos(15)
+            val versionOut = runCatching {
+                execute(listOf(config.pythonExecutable, "-I", "-c",
+                    "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')"), "", deadline, null).trim()
+            }.getOrNull()
+            val parts = versionOut?.split('.')?.mapNotNull { it.toIntOrNull() }
+            val supported = parts != null && parts.size >= 2 && (parts[0] > 3 || (parts[0] == 3 && parts[1] >= 10))
+            var sslyzeReady = false
+            var sslyzeEngine: String? = null
+            if (venvExists) {
+                val checkRes = runCatching {
+                    parse(execute(listOf(python(config), "-I", "-u", script(), "--check"), "", nanoTime() + TimeUnit.SECONDS.toNanos(15), null))
+                }.getOrNull()
+                sslyzeReady = checkRes?.get("ready")?.jsonPrimitive?.booleanOrNull == true
+                sslyzeEngine = checkRes?.get("engine")?.jsonPrimitive?.contentOrNull
+            }
+            val detail = when {
+                versionOut == null -> "Python interpreter '${config.pythonExecutable}' could not be executed (Python 3.10+ required)"
+                !supported -> "Python $versionOut detected, but Python 3.10+ is required for SSLyze"
+                sslyzeReady -> "Python $versionOut detected; ${sslyzeEngine ?: "SSLyze 6.3.1"} is ready"
+                venvExists -> "Python $versionOut detected; managed SSLyze environment needs repair (click Setup SSLyze)"
+                else -> "Python $versionOut detected (supported); SSLyze not installed yet"
+            }
+            EnvironmentStatus(config.pythonExecutable, resolved, versionOut, supported, venvExists, sslyzeReady, sslyzeEngine, detail)
+        } finally {
+            synchronized(gate) { current?.let(::terminate); current = null; busy = false }
+        }
     }
 
     private fun python(config: TlsScanConfig): String = runtimeDirectory(config)
@@ -141,11 +238,15 @@ class TlsScanRunner(
                 return@task Outcome(status, detail, result)
             }
             requireRuntime(config)
-            val request = buildJsonObject {
-                put("hostname", target.host); put("port", target.port); put("vulnerabilityChecks", config.vulnerabilityChecks)
-            }
+            val payload = TlsScanPayload(
+                hostname = target.host,
+                port = target.port,
+                protocol = target.protocol,
+                vulnerabilityChecks = config.vulnerabilityChecks
+            )
+            val serializedPayload = json.encodeToString(TlsScanPayload.serializer(), payload)
             event("tls-scan-start", "TLS scan started: ${target.host}:${target.port}; scope ${target.scopeUrl}", target)
-            val result = parse(execute(listOf(python(config), "-I", "-u", script()), request.toString(),
+            val result = parse(execute(listOf(python(config), "-I", "-u", script()), serializedPayload,
                 nanoTime() + TimeUnit.SECONDS.toNanos(config.timeoutSeconds.toLong()), target, isCancelled = isCancelled))
             require(result["schema"]?.jsonPrimitive?.intOrNull == 1 &&
                 result["hostname"]?.jsonPrimitive?.content == target.host && result["port"]?.jsonPrimitive?.intOrNull == target.port &&

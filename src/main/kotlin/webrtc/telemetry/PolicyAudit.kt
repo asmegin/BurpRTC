@@ -20,6 +20,11 @@ object PolicyAudit {
     private val sessionCookie = Regex("(?i)sess|auth|token|jwt|sid|login|remember")
     private val tokenParam = Regex("(?i)^(token|jwt|access_token|auth|invite|invitetoken|invite_token|key|code|sig|signature|meeting_token|room_token|t)$")
     private val mediaFeatures = listOf("camera", "microphone", "display-capture")
+    private val whitespaceRegex = Regex("\\s+")
+    private val hstsMaxAgeRegex = Regex("(?i)max-age\\s*=\\s*(\\d+)")
+    private val mediaFeatureRegexes = mediaFeatures.associateWith { feature ->
+        Regex("(?i)(?:^|,)\\s*${Regex.escape(feature)}\\s*=\\s*([^,]*)")
+    }
 
     private data class Response(val event: TelemetryEvent, val url: String, val origin: String, val https: Boolean,
                                 val html: Boolean, val headers: List<Pair<String, String>>) {
@@ -73,7 +78,7 @@ object PolicyAudit {
                 else {
                     val scripts = directive(csp, "script-src") ?: directive(csp, "default-src")
                     if (scripts != null) {
-                        val tokens = scripts.split(Regex("\\s+")).map { it.lowercase() }
+                        val tokens = scripts.split(whitespaceRegex).map { it.lowercase() }
                         val strict = tokens.any { it.startsWith("'nonce-") || it.startsWith("'sha256-") || it.startsWith("'sha384-") || it.startsWith("'sha512-") || it == "'strict-dynamic'" }
                         if ("'unsafe-inline'" in tokens && !strict) add("csp-inline", r, "CSP allows inline script",
                             "${r.url}: script-src/default-src contains 'unsafe-inline' without a nonce, hash or 'strict-dynamic' ($scripts). CSP will not stop injected inline script.")
@@ -83,9 +88,9 @@ object PolicyAudit {
                     }
                 }
                 val permissions = r.first("Permissions-Policy").orEmpty()
-                val unrestricted = mediaFeatures.filter { feature ->
-                    val value = Regex("(?i)(?:^|,)\\s*${Regex.escape(feature)}\\s*=\\s*([^,]*)").find(permissions)?.groupValues?.get(1)?.trim()
-                    value == null || value == "*"
+                val unrestricted = mediaFeatureRegexes.entries.mapNotNull { (feature, regex) ->
+                    val value = regex.find(permissions)?.groupValues?.get(1)?.trim()
+                    if (value == null || value == "*") feature else null
                 }
                 if (unrestricted.isNotEmpty()) add("permissions-policy", r, "Permissions-Policy does not restrict media capture",
                     "${r.url}: Permissions-Policy does not limit ${unrestricted.joinToString(", ")} to trusted origins${if (permissions.isBlank()) " (header absent)" else " ($permissions)"}. Embedded third-party frames can then ask for camera, microphone or screen capture under this site's name. Restrict them, for example camera=(self), microphone=(self), display-capture=(self).",
@@ -102,7 +107,7 @@ object PolicyAudit {
                 val hsts = r.first("Strict-Transport-Security")
                 if (hsts == null) add("hsts-missing", r, "No HSTS on HTTPS page",
                     "${r.url}: no Strict-Transport-Security header. A first visit over plain HTTP can be intercepted before the redirect.")
-                else Regex("(?i)max-age\\s*=\\s*(\\d+)").find(hsts)?.groupValues?.get(1)?.toLongOrNull()?.let { age ->
+                else hstsMaxAgeRegex.find(hsts)?.groupValues?.get(1)?.toLongOrNull()?.let { age ->
                     if (age < 15_552_000) add("hsts-short", r, "Short HSTS lifetime", "${r.url}: HSTS max-age=$age (less than 180 days).", Level.INFO)
                 }
             }

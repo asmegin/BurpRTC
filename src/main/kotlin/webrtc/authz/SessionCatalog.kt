@@ -97,7 +97,7 @@ class SessionCatalog(private val config: ConfigStore, private val scope: ScopeGa
         if (contentType.contains("html", true) && req.method() == "GET" && query.containsKey("jwt")) rooms += req.url()
         if (req.path().substringBefore('?').endsWith("/xmpp-websocket") && query["room"]?.isNotBlank() == true) {
             val room = query.getValue("room")
-            if (room.matches(Regex("[A-Za-z0-9_.~-]+"))) {
+            if (ROOM_NAME_REGEX.matches(room)) {
                 val token = query["token"] ?: query["jwt"]
                 val uri = URI(req.url())
                 val scheme = if (uri.scheme in setOf("wss", "https")) "https" else "http"
@@ -115,12 +115,12 @@ class SessionCatalog(private val config: ConfigStore, private val scope: ScopeGa
     }
     @Synchronized fun observeXmpp(id: Long?, url: String, payload: String, connection: String = "") {
         if (!allowed(url) || payload.length > 262144 ||
-            !Regex("<(?:[\\w-]+:)?(?:auth|open|presence|body)\\b").containsMatchIn(payload)) return
+            !XMPP_STANZA_REGEX.containsMatchIn(payload)) return
         var entry = entries.entries.firstOrNull { it.value.id == id }
         if (entry == null) {
             // SASL credentials observed without an HTTP token have an unknown binding.
             // Keep them visible, but never invent a header/query location for replays.
-            if (!Regex("<(?:[\\w-]+:)?auth\\b").containsMatchIn(payload)) return
+            if (!XMPP_AUTH_REGEX.containsMatchIn(payload)) return
             val origin = AuthTokens.origin(url) ?: return
             val key = "xmpp:$url:$connection"
             val previous = entries[key]
@@ -129,19 +129,25 @@ class SessionCatalog(private val config: ConfigStore, private val scope: ScopeGa
                 IdentityProfile("Session $sessionId", origins = listOf(origin)), Instant.now(), 1, "XMPP SASL")
             entry = entries.entries.first { it.key == key }
         }
-        val jwtPattern = Regex("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")
-        val auth = Regex("<(?:[\\w-]+:)?auth\\b[^>]*>([^<]*)</").find(payload)?.groupValues?.get(1).orEmpty()
+        val auth = XMPP_AUTH_BODY_REGEX.find(payload)?.groupValues?.get(1).orEmpty()
         val decoded = runCatching { String(java.util.Base64.getDecoder().decode(auth), Charsets.UTF_8) }.getOrDefault("")
-        val tokens = jwtPattern.findAll(payload + "\n" + decoded).map { it.value }.filter { AuthTokens.jwtClaims(it) != null }.toList()
+        val tokens = JWT_REGEX.findAll(payload + "\n" + decoded).map { it.value }.filter { AuthTokens.jwtClaims(it) != null }.toList()
         entry.setValue(entry.value.copy(lastSeen = Instant.now(), xmpp = (entry.value.xmpp + payload).distinct().takeLast(8),
             observedTokens = (entry.value.observedTokens + tokens).distinct().takeLast(8)))
         while (entries.size > 100) { selected.remove(entries.values.first().id); entries.remove(entries.keys.first()) }
         changed()
     }
     companion object {
+        private val ROOM_NAME_REGEX = Regex("[A-Za-z0-9_.~-]+")
+        private val EXCLUDED_READ_PATH_REGEX = Regex("(?i)(logout|signout|delete|remove|revoke|unsubscribe|http-bind|xmpp-websocket)")
+        private val XMPP_STANZA_REGEX = Regex("<(?:[\\w-]+:)?(?:auth|open|presence|body)\\b")
+        private val XMPP_AUTH_REGEX = Regex("<(?:[\\w-]+:)?auth\\b")
+        private val XMPP_AUTH_BODY_REGEX = Regex("<(?:[\\w-]+:)?auth\\b[^>]*>([^<]*)</")
+        private val JWT_REGEX = Regex("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")
+
         fun eligibleRead(req: HttpRequest, contentType: String, status: Int) = req.method() in setOf("GET", "HEAD") &&
             status in 200..299 && contentType.contains("json", true) && !req.hasHeader("Upgrade") &&
-            !Regex("(?i)(logout|signout|delete|remove|revoke|unsubscribe|http-bind|xmpp-websocket)").containsMatchIn(req.path())
+            !EXCLUDED_READ_PATH_REGEX.containsMatchIn(req.path())
 
         /** Fresh browser navigation; never transplant XMPP sid/rid or alter a live connection. */
         fun roomSwaps(sessions: List<CapturedSession>): String = buildString {

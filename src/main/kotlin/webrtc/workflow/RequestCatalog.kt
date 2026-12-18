@@ -11,7 +11,7 @@ class RequestCatalog {
     @Synchronized fun observe(request: HttpRequest, contentType: String, status: Int) {
         if (request.method() !in setOf("GET", "HEAD") || status !in 200..299) return
         if (!contentType.contains("json", true) && !contentType.contains("text/html", true)) return
-        if (Regex("(?i)(logout|signout|delete|remove|revoke|unsubscribe)").containsMatchIn(request.path())) return
+        if (DESTRUCTIVE_PATH_REGEX.containsMatchIn(request.path())) return
         entries[request.url()] = Entry(request, contentType.contains("json", true))
         while (entries.size > 50) entries.remove(entries.keys.first())
     }
@@ -26,6 +26,8 @@ class RequestCatalog {
         .sortedByDescending { it.json }.take(limit.coerceIn(0, 5)).map { it.request }
 
     companion object {
+        private val DESTRUCTIVE_PATH_REGEX = Regex("(?i)(logout|signout|delete|remove|revoke|unsubscribe)")
+
         fun origin(value: String): String {
             val uri = URI(value)
             require(uri.scheme in listOf("http", "https") && uri.host != null && uri.userInfo == null) { "Enter a full http:// or https:// page URL" }

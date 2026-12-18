@@ -14,12 +14,24 @@ BASE_CHECKS = (
 EXTRA_CHECKS = ("heartbleed", "openssl_ccs_injection", "robot", "session_renegotiation")
 
 
+ALLOWED_PROTOCOLS = ("https", "wss", "tls", "turns")
+ALLOWED_REQUEST_FIELDS = frozenset({"hostname", "port", "protocol", "vulnerabilityChecks"})
+
+
 def validate_request(request):
+    if not isinstance(request, dict):
+        raise ValueError("TLS scan parameters must be a JSON object")
+    unexpected = set(request.keys()) - ALLOWED_REQUEST_FIELDS
+    if unexpected:
+        raise ValueError("Unexpected fields in TLS scan parameters")
     host, port = request.get("hostname"), request.get("port")
     if not isinstance(host, str) or not 1 <= len(host) <= 253 or re.search(r"[\s/@?#;\\]", host):
         raise ValueError("Invalid TLS hostname")
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Invalid TLS port")
+    protocol = request.get("protocol", "tls")
+    if not isinstance(protocol, str) or protocol not in ALLOWED_PROTOCOLS:
+        raise ValueError("Invalid TLS protocol")
     if type(request.get("vulnerabilityChecks", False)) is not bool:
         raise ValueError("vulnerabilityChecks must be boolean")
     return host, port

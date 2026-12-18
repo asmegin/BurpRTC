@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "burprtc"
-version = "1.3.4"
+version = "1.3.5"
 
 repositories {
     mavenCentral()
@@ -43,7 +43,7 @@ tasks.processResources {
 tasks.jar {
     manifest {
         attributes(
-            "Implementation-Title" to "BurpRTC",
+            "Implementation-Title" to "BurpRTC, WebRTC Security Analyzer",
             "Implementation-Version" to project.version.toString()
         )
     }
@@ -56,7 +56,7 @@ tasks.shadowJar {
     mergeServiceFiles()
     manifest {
         attributes(
-            "Implementation-Title" to "BurpRTC",
+            "Implementation-Title" to "BurpRTC, WebRTC Security Analyzer",
             "Implementation-Version" to project.version.toString()
         )
     }

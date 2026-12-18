@@ -124,13 +124,15 @@ class LinkCatalogs(private val config: ConfigStore, private val scope: ScopeGate
     companion object {
         private val staticPath = Regex("(?i)\\.(js|mjs|css|woff2?|ttf|eot|map|ico|svg)(\\?|$)|/(static|assets|_next|build|dist|fonts?)/")
         private val documentPath = Regex("(?i)/(documents?|files?|attachments?|uploads?|downloads?|recordings?|transcripts?|statements?|contracts?|kyc|identity|id-?documents?|media|exports?|archives?)(/|\\?|$)")
+        private val recordingPath = Regex("(?i)record|transcript|archive")
+        private val signedUrlParam = Regex("(?i)[?&](x-amz-signature|signature|sig|x-goog-signature|token|se|expires)=")
         fun artifactKind(url: String, contentType: String, disposition: String): String? {
             if (staticPath.containsMatchIn(url)) return null
             val ct = contentType.lowercase()
             return when {
                 disposition.contains("attachment", true) -> "attachment"
                 ct.startsWith("application/pdf") -> "document (PDF)"
-                ct.startsWith("audio/") || ct.startsWith("video/") -> if (Regex("(?i)record|transcript|archive").containsMatchIn(url)) "recording" else "media file"
+                ct.startsWith("audio/") || ct.startsWith("video/") -> if (recordingPath.containsMatchIn(url)) "recording" else "media file"
                 ct.contains("officedocument") || ct.contains("msword") || ct.startsWith("text/csv") || ct.contains("zip") -> "document"
                 ct.startsWith("application/octet-stream") -> "file"
                 ct.startsWith("image/") && documentPath.containsMatchIn(url) -> "uploaded image"
@@ -146,7 +148,7 @@ class LinkCatalogs(private val config: ConfigStore, private val scope: ScopeGate
                 ?: query["se"]?.let { Duration.between(Instant.now(), Instant.parse(it)).seconds }
                 ?: query["exp"]?.toLongOrNull()?.let { it - Instant.now().epochSecond }
         }.getOrNull()
-        fun isSigned(url: String) = Regex("(?i)[?&](x-amz-signature|signature|sig|x-goog-signature|token|se|expires)=").containsMatchIn(url)
+        fun isSigned(url: String) = signedUrlParam.containsMatchIn(url)
     }
 }
 
@@ -285,9 +287,13 @@ class LinkTester(private val api: MontoyaApi, private val config: ConfigStore, p
 
     private fun neighbour(url: String): Pair<String, String>? = runCatching {
         val uri = URI(url)
-        val match = Regex("/(\\d{1,12})(?=/|$)").findAll(uri.rawPath).lastOrNull() ?: return null
+        val match = NUMERIC_SEGMENT_REGEX.findAll(uri.rawPath).lastOrNull() ?: return null
         val value = match.groupValues[1].toLong()
         fun with(n: Long) = "${uri.scheme}://${uri.rawAuthority}" + uri.rawPath.replaceRange(match.range, "/$n") + (uri.rawQuery?.let { "?$it" } ?: "")
         with(maxOf(0, value - 1)) to with(value + 1)
     }.getOrNull()
+
+    companion object {
+        private val NUMERIC_SEGMENT_REGEX = Regex("/(\\d{1,12})(?=/|$)")
+    }
 }

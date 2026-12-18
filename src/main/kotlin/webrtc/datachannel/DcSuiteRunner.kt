@@ -8,7 +8,12 @@ import webrtc.telemetry.TelemetryEvent
 import webrtc.telemetry.TelemetryTableModel
 import java.net.URI
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * DataChannel test runner. Uses live instrumented pages (and, when configured, integrated
@@ -42,9 +47,53 @@ class DcSuiteRunner(
         "ws-admission-result", "transport-action-result", "pc-state", "dc-state", "ws-colibri",
         "dc-suite-error", "dc-load-error", "dc-churn-error", "dc-health-error", "ws-admission-error", "transport-action-error")
 
-    init { telemetry.onEvent { if (running && it.type in interesting) inbox.add(it) } }
+    private class JobWaiter {
+        val started = CompletableFuture<String>()
+        val done = CompletableFuture<String>()
+    }
 
-    fun stop() { cancelled = true; controller.observing = false }
+    private val jobWaiters = ConcurrentHashMap<String, JobWaiter>()
+    private val agentSignal = AtomicReference(CompletableFuture<Unit>())
+
+    init {
+        telemetry.onEvent { if (running && it.type in interesting) inbox.add(it) }
+        controller.onJobStateChange { commandId, state -> onJobState(commandId, state) }
+        controller.onAgentStateChange { notifyAgentState() }
+    }
+
+    private fun onJobState(commandId: String, state: String) {
+        jobWaiters[commandId]?.let { waiter ->
+            if (state != "queued") waiter.started.complete(state)
+            if (state !in ACTIVE_STATES) waiter.done.complete(state)
+        }
+    }
+
+    private fun notifyAgentState() {
+        agentSignal.getAndSet(CompletableFuture()).complete(Unit)
+    }
+
+    private fun awaitAgentState(timeoutMs: Long) {
+        if (cancelled || timeoutMs <= 0L) return
+        val signal = agentSignal.get()
+        if (cancelled) return
+        try {
+            signal.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            // Re-check predicate on deadline.
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    fun stop() {
+        cancelled = true
+        controller.observing = false
+        jobWaiters.values.forEach { waiter ->
+            waiter.started.complete("cancelled")
+            waiter.done.complete("cancelled")
+        }
+        notifyAgentState()
+    }
 
     // ---- telemetry index ----
 
@@ -154,24 +203,60 @@ class DcSuiteRunner(
     private fun execute(agentId: String, type: String, config: JsonObject, budgetMs: Long, endpoint: String? = null): Job {
         val id = try { controller.queueRunnerCommand(agentId, type, config, endpoint, budgetMs + 30000) }
         catch (e: IllegalArgumentException) { return Job(null, "refused", e.message.orEmpty()) }
-        val started = clock()
-        var runningAt = 0L
-        while (true) {
+        val waiter = JobWaiter()
+        jobWaiters[id] = waiter
+        try {
+            // Reconcile if the command transitioned before the waiter was registered.
+            val current = controller.jobState(id)
+            if (current == null) onJobState(id, "done") else onJobState(id, current)
             if (cancelled) { controller.cancelJob(id); return Job(id, "cancelled") }
-            val state = controller.jobState(id)
-            if (state == null || state !in setOf("queued", "running")) { refresh(); return Job(id, state ?: "done") }
-            if (state == "running" && runningAt == 0L) runningAt = clock()
-            if (clock() > (if (runningAt > 0) runningAt + budgetMs else started + 15000)) { controller.cancelJob(id); refresh(); return Job(id, "timeout") }
-            sleeper(200)
+            val afterQueue = try {
+                waiter.started.get(15_000L, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                controller.cancelJob(id); refresh(); return Job(id, "timeout")
+            }
+            if (cancelled) { controller.cancelJob(id); return Job(id, "cancelled") }
+            if (afterQueue !in ACTIVE_STATES) { refresh(); return Job(id, afterQueue) }
+            val finalState = try {
+                waiter.done.get(budgetMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                controller.cancelJob(id); refresh(); return Job(id, "timeout")
+            }
+            if (cancelled && finalState == "cancelled") { controller.cancelJob(id); return Job(id, "cancelled") }
+            refresh()
+            return Job(id, finalState)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            controller.cancelJob(id); refresh(); return Job(id, "cancelled")
+        } finally {
+            jobWaiters.remove(id, waiter)
         }
     }
 
     /** Health snapshots from several pages at once (each page runs one job at a time). */
     private fun health(agents: Collection<String>): Map<String, JsonObject> {
         val queued = agents.distinct().mapNotNull { a -> runCatching { a to controller.queueRunnerCommand(a, "dc-health", JsonObject(emptyMap()), lifetimeMs = 30000) }.getOrNull() }
-        val deadline = clock() + 15000
-        while (!cancelled && clock() < deadline && queued.any { (_, id) -> controller.jobState(id) in setOf("queued", "running") }) sleeper(200)
-        queued.forEach { (_, id) -> if (controller.jobState(id) in setOf("queued", "running")) controller.cancelJob(id) }
+        if (queued.isEmpty()) return emptyMap()
+        val waiters = queued.associate { (_, id) -> id to JobWaiter().also { jobWaiters[id] = it } }
+        try {
+            waiters.forEach { (id, _) ->
+                val state = controller.jobState(id)
+                if (state == null) onJobState(id, "done") else onJobState(id, state)
+            }
+            if (!cancelled) {
+                val allDone = CompletableFuture.allOf(*waiters.values.map { it.done }.toTypedArray())
+                try {
+                    allDone.get(15_000L, TimeUnit.MILLISECONDS)
+                } catch (_: TimeoutException) {
+                    // Remaining jobs are cancelled below.
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        } finally {
+            waiters.forEach { (id, waiter) -> jobWaiters.remove(id, waiter) }
+        }
+        queued.forEach { (_, id) -> if (controller.jobState(id) in ACTIVE_STATES) controller.cancelJob(id) }
         refresh()
         return queued.mapNotNull { (a, id) -> eventsFor(id, "dc-health").lastOrNull()?.let { a to it } }.toMap()
     }
@@ -228,7 +313,12 @@ class DcSuiteRunner(
             ?: rs.senderGroup.flatMap { a -> targets(a).map { a to it } }.firstOrNull { it.second.id == rs.target.id }
         fun await(ms: Long): Pair<String, DcTarget>? {
             val deadline = clock() + ms
-            while (!cancelled && clock() < deadline) { find()?.let { return it }; sleeper(500) }
+            while (!cancelled) {
+                find()?.let { return it }
+                val remaining = deadline - clock()
+                if (remaining <= 0L) return null
+                awaitAgentState(remaining)
+            }
             return null
         }
         var found = await(20000)
@@ -839,14 +929,21 @@ class DcSuiteRunner(
         fun sessionTargets(name: String) = b.agentsFor(name).flatMap { a -> targets(a.id).map { a.id to it } }
         fun awaitTargets(name: String, ms: Long): List<Pair<String, DcTarget>> {
             val deadline = clock() + ms
-            while (!cancelled && clock() < deadline) { sessionTargets(name).takeIf { it.isNotEmpty() }?.let { return it }; sleeper(500) }
+            while (!cancelled) {
+                sessionTargets(name).takeIf { it.isNotEmpty() }?.let { return it }
+                val remaining = deadline - clock()
+                if (remaining <= 0L) return emptyList()
+                awaitAgentState(remaining)
+            }
             return emptyList()
         }
         fun awaitClosed(old: List<Pair<String, DcTarget>>, ms: Long): Long? {
             val started = clock(); val deadline = started + ms
-            while (!cancelled && clock() < deadline) {
+            while (!cancelled) {
                 if (old.none { (agent, t) -> targets(agent).any { it.id == t.id } }) return clock() - started
-                sleeper(250)
+                val remaining = deadline - clock()
+                if (remaining <= 0L) return null
+                awaitAgentState(remaining)
             }
             return null
         }
@@ -969,5 +1066,9 @@ class DcSuiteRunner(
         advisor?.let { if (it.join.isNotBlank()) step(it.name, "join") }
         if (customer.join.isNotBlank() && sessionTargets(customer.name).isEmpty()) step(customer.name, "join")
         publish(rs, results, emit)
+    }
+
+    companion object {
+        private val ACTIVE_STATES = setOf("queued", "running")
     }
 }

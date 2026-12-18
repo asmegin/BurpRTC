@@ -82,7 +82,7 @@ class AuthzMatrixRunner(
         val ownerIdentity = ownerProfile ?: (identities + cfg.identities).firstOrNull { AuthTokens.hasCredentials(it) && AuthTokens.sameCredentials(captured, it) }
         val markers = ownerMarkers(ownerIdentity ?: captured)
         // BOSH streams and WS upgrade requests need a fresh protocol login, not HTTP replay.
-        if (baseReq.hasHeader("Upgrade") || Regex("(?i)(?:^|/)(?:http-bind|xmpp-websocket)(?:[/?]|$)").containsMatchIn(baseReq.path())) {
+        if (baseReq.hasHeader("Upgrade") || SIGNALING_WS_PATH_REGEX.containsMatchIn(baseReq.path())) {
             onResult(AuthzResult(url, "SKIPPED", 0, 0, "", false, false,
                 "$owner: XMPP/WS connection state requires a fresh login. Use Prepare room swaps for captured Jitsi JWTs.", null))
             return
@@ -255,5 +255,9 @@ class AuthzMatrixRunner(
     private fun sha256(s: String): String {
         val d = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
         return d.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    companion object {
+        private val SIGNALING_WS_PATH_REGEX = Regex("(?i)(?:^|/)(?:http-bind|xmpp-websocket)(?:[/?]|$)")
     }
 }

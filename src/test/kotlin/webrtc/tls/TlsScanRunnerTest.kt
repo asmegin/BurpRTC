@@ -76,7 +76,7 @@ class TlsScanRunnerTest {
         assertEquals("https://example.test:8443/call?token=abc", TlsTarget.parse("wss://example.test:8443/call?token=abc").scopeUrl)
         assertEquals("https://example.test/call", TlsTarget.parse("https://example.test/call").scopeUrl)
         assertEquals(443, TlsTarget.parse("wss://example.test/call").port)
-        assertEquals(TlsTarget("turns:[::1]:5349", "::1", 5349, "https://[::1]:5349/"), TlsTarget.parse("turns:[::1]:5349"))
+        assertEquals(TlsTarget("turns:[::1]:5349", "::1", 5349, "https://[::1]:5349/", "turns"), TlsTarget.parse("turns:[::1]:5349"))
         assertEquals(5349, TlsTarget.parse("turns:example.test").port)
         assertEquals("https://example.test:4443/", TlsTarget.parse("tls://example.test:4443").scopeUrl)
     }
@@ -120,7 +120,7 @@ class TlsScanRunnerTest {
         assertEquals(4, command.size)
         assertEquals(listOf("-I", "-u"), command.subList(1, 3))
         assertTrue(command[3].endsWith("tls_runner-1.0.3.py"))
-        assertEquals("""{"hostname":"example.test","port":5349,"vulnerabilityChecks":false}""", process.stdin.toString(Charsets.UTF_8))
+        assertEquals("""{"hostname":"example.test","port":5349,"protocol":"turns","vulnerabilityChecks":false}""", process.stdin.toString(Charsets.UTF_8))
         assertEquals(listOf("tls-scan-start", "tls-scan-result"), telemetry.snapshot().map { it.type })
         assertTrue(telemetry.snapshot().last().raw.contains("heartbleed"))
     }
@@ -177,5 +177,26 @@ class TlsScanRunnerTest {
         assertTrue(commands[1].contains("venv"))
         assertTrue(commands[2].contains("sslyze==6.3.1"))
         assertTrue(commands.last().last() == "--check")
+    }
+
+    @Test fun `probeEnvironment detects Python version support and SSLyze availability`() {
+        val dir = Files.createTempDirectory("tls-probe")
+        val oldRunner = TlsScanRunner(store(), { false }, TelemetryTableModel(), dir, { FakeProcess("3.9.18\n") })
+        val oldStatus = oldRunner.probeEnvironment(config)
+        assertEquals("3.9.18", oldStatus.pythonVersion)
+        assertEquals(false, oldStatus.pythonSupported)
+        assertEquals(false, oldStatus.sslyzeReady)
+
+        val readyRunner = TlsScanRunner(store(), { false }, TelemetryTableModel(), dir, { cmd ->
+            if (cmd.last() == "--check") FakeProcess("""{"ready":true,"engine":"SSLyze 6.3.1","python":"3.12.4"}""")
+            else FakeProcess("3.12.4\n")
+        })
+        prepare(readyRunner)
+        val readyStatus = readyRunner.probeEnvironment(config)
+        assertEquals("3.12.4", readyStatus.pythonVersion)
+        assertEquals(true, readyStatus.pythonSupported)
+        assertEquals(true, readyStatus.venvExists)
+        assertEquals(true, readyStatus.sslyzeReady)
+        assertEquals("SSLyze 6.3.1", readyStatus.sslyzeEngine)
     }
 }

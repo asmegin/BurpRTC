@@ -6,6 +6,7 @@ import webrtc.config.SdpDocument
 
 /** Shared interpretations for Run All and every report renderer. */
 object EvidenceAnalysis {
+    private val whitespaceRegex = Regex("\\s+")
     fun objectOf(event: TelemetryEvent): JsonObject = runCatching { Json.parseToJsonElement(event.raw) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
     fun field(event: TelemetryEvent, name: String): String = (objectOf(event)[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
     fun peer(event: TelemetryEvent) = listOf(event.frame, field(event, "agent"), event.pcId)
@@ -43,7 +44,7 @@ object EvidenceAnalysis {
         if (generation.isEmpty() && history.map { field(it, "sdp") }.distinct().size > 1)
             return Binding(listOf(description), emptyList(), "Legacy certificate lacks negotiation generation")
         val fingerprints = groups.single().mapNotNull { value ->
-            val parts = value.split(Regex("\\s+"), limit = 2)
+            val parts = value.split(whitespaceRegex, limit = 2)
             if (parts.size == 2) parts[0].lowercase() to parts[1] else null
         }
         return Binding(listOf(description), fingerprints, "Matched peer, role, generation and ${if (mids.isEmpty()) "unambiguous transport" else "MID ${mids.joinToString()}"}; remote rejection is not tested")

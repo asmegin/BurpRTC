@@ -31,8 +31,16 @@ class ActiveTestController(
     private val jobs = LinkedHashMap<String, Job>()
     private val json = Json { encodeDefaults = true }
     private val activeStates = setOf("queued", "running")
+    private val jobStateListeners = java.util.concurrent.CopyOnWriteArrayList<(String, String) -> Unit>()
+    private val agentStateListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     private var nextOpenFuzz: DataChannelFuzzConfig? = null
     private var automaticFuzzJob: String? = null
+
+    /** Notifies listeners whenever a job transitions to a new state (running, completed, failed, cancelled, expired). */
+    fun onJobStateChange(listener: (commandId: String, state: String) -> Unit) { jobStateListeners += listener }
+
+    /** Notifies listeners whenever a browser agent posts a fresh heartbeat. */
+    fun onAgentStateChange(listener: () -> Unit) { agentStateListeners += listener }
 
     /** While a DataChannel runner suite is active, every page observes (DOM markers, hash receipts) and polls faster. */
     @Volatile var observing: Boolean = false
@@ -89,6 +97,7 @@ class ActiveTestController(
                 val result = value as? JsonObject ?: return@forEach
                 complete(id, frame, result)
             }
+            agentStateListeners.forEach { runCatching { it() } }
         }
         if (obj.str("type") == "command-result") {
             complete(id, obj.str("frame"), obj)
@@ -220,7 +229,11 @@ class ActiveTestController(
         jobs.values.filter { it.state in activeStates && it.expires <= now() }.forEach { transition(it, "expired") }
     }
 
-    private fun transition(job: Job, state: String) { job.state = state; record(job, state) }
+    private fun transition(job: Job, state: String) {
+        job.state = state
+        record(job, state)
+        jobStateListeners.forEach { runCatching { it(job.id, state) } }
+    }
 
     private fun record(job: Job, state: String) {
         val detail = "${job.type} ${job.id.take(8)} $state"

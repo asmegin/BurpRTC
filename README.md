@@ -1,7 +1,8 @@
+# BurpRTC, WebRTC Security Analyzer
 
 **One-line summary:** WebRTC security testing for Burp Suite — instruments browser calls, audits SDP/ICE/DTLS and STUN/TURN, tests signaling and DataChannel access control, and reports findings as Burp issues.
 
-**Version 1.3.4** · JDK 21 · Burp Montoya API 2026.7 · [Apache 2.0](LICENSE)
+**Version 1.3.5** · JDK 21 · Burp Montoya API 2026.7 · [Apache 2.0](LICENSE)
 
 > **Authorized testing only.** Every active action is gated on Burp **Target scope**,
 > the host allow-list and the agent switch.

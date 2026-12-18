@@ -85,4 +85,34 @@ class CanaryRegistryTest {
         telemetry.add(TelemetryEvent(telemetry.nextSeq(), "t", "track-state", "https://bank.test/call", "", false, "", live))
         assertEquals(1, issues.size)
     }
+
+    @Test fun `IssueReporter records telemetry and logs when Burp siteMap sink throws`() {
+        val persisted = mutableMapOf<String, String>()
+        fun proxy(type: Class<*>): Any = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
+            when {
+                method.name == "getString" -> persisted[args!![0] as String]
+                method.name == "setString" -> { persisted[args!![0] as String] = args[1] as String; null }
+                method.returnType.isInterface -> proxy(method.returnType)
+                else -> null
+            }
+        }
+        val localTelemetry = TelemetryTableModel()
+        val config = ConfigStore(proxy(MontoyaApi::class.java) as MontoyaApi)
+        val logs = mutableListOf<String>()
+        val reporter = IssueReporter(
+            sink = { throw UnsupportedOperationException("Scanner unavailable in Community") },
+            config = config,
+            telemetry = localTelemetry,
+            logOutput = { logs += it }
+        )
+        reporter.attach()
+        val raw = buildJsonObject {
+            put("type", "xss-canary-fired"); put("canaryId", "wrtcxabcdefghij"); put("origin", "https://bank.test")
+            put("href", "https://bank.test/advisor"); put("context", "chat")
+        }.toString()
+        localTelemetry.add(TelemetryEvent(localTelemetry.nextSeq(), "t", "xss-canary-fired", "https://bank.test/advisor", "", false, "", raw))
+        assertTrue(localTelemetry.snapshot().any { it.type == "burp-issue" }, "telemetry event must still be recorded when siteMap throws")
+        assertEquals(1, logs.size)
+        assertTrue(logs.single().contains("Scanner unavailable in Community"), logs.single())
+    }
 }

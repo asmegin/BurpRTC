@@ -29,13 +29,21 @@ class InjectorHandler(
     private val capture: webrtc.workflow.RtcCapture? = null,
     private val sessions: webrtc.authz.SessionCatalog? = null,
     private val links: webrtc.authz.LinkCatalogs? = null,
-    private val canaries: webrtc.canary.CanaryRegistry? = null
+    private val onOriginalHeaders: ((String, List<Pair<String, String>>) -> Unit)? = null
 ) : HttpHandler {
 
-    private val metaCspRegex =
-        Regex("(?is)<meta[^>]+http-equiv=[\"']?content-security-policy[\"']?[^>]*>")
     private val bundledAgentJs: String? by lazy {
         javaClass.getResourceAsStream("/agent/webrtc-agent.js")?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+    }
+    private val customAgentLock = Any()
+    @Volatile private var cachedCustomAgent: Pair<String, String>? = null
+
+    init {
+        configStore.onChange { invalidateAgentCache() }
+    }
+
+    fun invalidateAgentCache() {
+        synchronized(customAgentLock) { cachedCustomAgent = null }
     }
 
     override fun handleHttpRequestToBeSent(req: HttpRequestToBeSent): RequestToBeSentAction {
@@ -56,23 +64,12 @@ class InjectorHandler(
                 if (host != null && ScopeGate.hostAllowed(host, cfg.hostAllowList) && scope.inScope(req.url()))
                     requests?.observe(req, resp.headerValue("Content-Type").orEmpty(), resp.statusCode().toInt())
             }
-        canaries?.let { registry -> runCatching {
-            if (registry.all().isNotEmpty()) {
-                val url = resp.initiatingRequest().url()
-                val host = java.net.URI(url).host
-                if (host != null && ScopeGate.hostAllowed(host, cfg.hostAllowList) && scope.inScope(url))
-                    registry.scan(resp.bodyToString(), url, "HTTP response")
-            }
-        } }
         capture?.let { observer -> runCatching {
-            // Decide before copying headers or decoding the body: this handler sees every response from every tool.
-            if (!observer.allowed(resp.initiatingRequest().url())) return@runCatching
-            val original = kotlinx.serialization.json.buildJsonArray {
-                resp.headers().forEach { header -> add(kotlinx.serialization.json.buildJsonObject {
-                    put("name", kotlinx.serialization.json.JsonPrimitive(header.name())); put("value", kotlinx.serialization.json.JsonPrimitive(header.value()))
-                }) }
+            val ct = resp.headerValue("Content-Type").orEmpty()
+            if ((ct.contains("json", true) || ct.contains("sdp", true) || ct.contains("event-stream", true)) &&
+                observer.allowed(resp.initiatingRequest().url())) {
+                observer.httpSignaling(resp.initiatingRequest().url(), resp.bodyToString().take(262145), ct)
             }
-            observer.http(resp.initiatingRequest().url(), resp.bodyToString().take(262145), resp.headerValue("Content-Type").orEmpty(), original)
         } }
         if (!cfg.injectionEnabled) return ResponseReceivedAction.continueWith(resp)
         // Only the browser's own traffic is instrumented. Repeater, Scanner, Intruder and
@@ -102,6 +99,8 @@ class InjectorHandler(
 
         var out: HttpResponse = resp
         if (cfg.stripCsp) {
+            // Remember the original response headers before CSP stripping so the passive scan check audits them accurately.
+            onOriginalHeaders?.invoke(url, resp.headers().map { it.name() to it.value() })
             val policies = resp.headers().filter { it.name().equals("Content-Security-Policy", true) }
             val reportOnly = resp.headers().filter { it.name().equals("Content-Security-Policy-Report-Only", true) }
             out = out.withRemovedHeaders(policies + reportOnly)
@@ -114,7 +113,7 @@ class InjectorHandler(
         }
 
         var bodyStr = out.bodyToString()
-        if (cfg.stripCsp) bodyStr = metaCspRegex.replace(bodyStr, "")
+        if (cfg.stripCsp) bodyStr = META_CSP_REGEX.replace(bodyStr, "")
 
         val idx = injectionPoint(bodyStr)
         val injected = if (idx >= 0) {
@@ -132,9 +131,7 @@ class InjectorHandler(
             bundledAgentJs
                 ?: run { api.logging().logToError("[inject] bundled agent missing; rebuild the jar"); return null }
         } else {
-            val f = File(cfg.agentJsPath)
-            if (!f.isFile) { api.logging().logToError("[inject] agent JS not found: ${cfg.agentJsPath}"); return null }
-            f.readText(StandardCharsets.UTF_8)
+            loadCustomAgent(cfg.agentJsPath) ?: return null
         }
         require(agentSrc.isNotBlank()) { "Agent script is empty" }
         val bridgeBase = "http://${BridgeEndpoint.authority(cfg)}"
@@ -148,6 +145,18 @@ class InjectorHandler(
         return "\n<script>\n$cfgJs\n$agentSrc\n</script>\n"
     }
 
+    private fun loadCustomAgent(path: String): String? {
+        cachedCustomAgent?.let { (cachedPath, content) -> if (cachedPath == path) return content }
+        synchronized(customAgentLock) {
+            cachedCustomAgent?.let { (cachedPath, content) -> if (cachedPath == path) return content }
+            val f = File(path)
+            if (!f.isFile) { api.logging().logToError("[inject] agent JS not found: $path"); return null }
+            val text = f.readText(StandardCharsets.UTF_8)
+            cachedCustomAgent = path to text
+            return text
+        }
+    }
+
     /**
      * Before the first <script> inside <head>, so the agent hooks RTCPeerConnection,
      * createDataChannel and WebSocket before application code runs; otherwise before
@@ -156,12 +165,18 @@ class InjectorHandler(
     private fun injectionPoint(body: String): Int {
         val head = body.indexOf("</head>", ignoreCase = true)
         if (head < 0) return -1
-        val script = Regex("<script[\\s>]", RegexOption.IGNORE_CASE).find(body)?.range?.first ?: -1
+        val script = SCRIPT_TAG_REGEX.find(body)?.range?.first ?: -1
         return if (script in 0 until head) script else head
     }
 
     private fun jsonStr(s: String): String =
         kotlinx.serialization.json.JsonPrimitive(s).toString().replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+    companion object {
+        private val META_CSP_REGEX =
+            Regex("(?is)<meta[^>]+http-equiv=[\"']?content-security-policy[\"']?[^>]*>")
+        private val SCRIPT_TAG_REGEX = Regex("<script[\\s>]", RegexOption.IGNORE_CASE)
+    }
 }
 
 /** Preserve the first frame-ancestors directive in each comma-separated policy. */

@@ -21,7 +21,7 @@ data class TlsScanConfig(
 }
 
 /** A TLS listener, never an ICE candidate/allocated relay address or a DTLS UDP endpoint. */
-data class TlsTarget(val input: String, val host: String, val port: Int, val scopeUrl: String) {
+data class TlsTarget(val input: String, val host: String, val port: Int, val scopeUrl: String, val protocol: String = "tls") {
     companion object {
         fun parse(value: String): TlsTarget {
             val input = value.trim()
@@ -31,7 +31,7 @@ data class TlsTarget(val input: String, val host: String, val port: Int, val sco
                     "TLS runner supports turns: listeners over TCP. Plain TURN/STUN and DTLS over UDP need their own protocol tests."
                 }
                 val authority = if (ice.host.contains(':')) "[${ice.host.removeSurrounding("[", "]")}]" else ice.host
-                return TlsTarget(input, ice.host.removeSurrounding("[", "]"), ice.port, "https://$authority:${ice.port}/")
+                return TlsTarget(input, ice.host.removeSurrounding("[", "]"), ice.port, "https://$authority:${ice.port}/", "turns")
             }
             val uri = runCatching { URI(input) }.getOrNull()
                 ?: throw IllegalArgumentException("Use https://host:port/path, wss://host:port/path, tls://host:port or turns:host:port?transport=tcp")
@@ -47,7 +47,7 @@ data class TlsTarget(val input: String, val host: String, val port: Int, val sco
             val host = uri.host.removeSurrounding("[", "]")
             val scope = if (scheme == "https") input else
                 "https://${uri.rawAuthority}${uri.rawPath.orEmpty().ifEmpty { "/" }}${uri.rawQuery?.let { "?$it" }.orEmpty()}"
-            return TlsTarget(input, host, port, scope)
+            return TlsTarget(input, host, port, scope, scheme!!)
         }
     }
 }

@@ -144,7 +144,7 @@ internal class BridgeHttpServer(
             val colon = line.indexOf(':')
             if (colon <= 0) throw HttpFailure(400)
             val name = line.substring(0, colon).lowercase(Locale.ROOT)
-            if (!name.matches(Regex("[!#$%&'*+.^_`|~0-9a-z-]+"))) throw HttpFailure(400)
+            if (!HEADER_NAME_REGEX.matches(name)) throw HttpFailure(400)
             val value = line.substring(colon + 1).trim()
             if (headers.put(name, value) != null && name in setOf("content-length", "transfer-encoding", "host", "origin")) {
                 throw HttpFailure(400)
@@ -155,7 +155,7 @@ internal class BridgeHttpServer(
         if (transfer != null && length != null) throw HttpFailure(400)
         if (transfer != null && !transfer.equals("chunked", true)) throw HttpFailure(501)
         val size = length?.let {
-            if (!it.matches(Regex("[0-9]+"))) throw HttpFailure(400)
+            if (!DIGITS_REGEX.matches(it)) throw HttpFailure(400)
             it.toLongOrNull() ?: throw HttpFailure(413)
         } ?: 0L
         if (size > MAX_BODY) throw HttpFailure(413)
@@ -182,7 +182,7 @@ internal class BridgeHttpServer(
         if (transfer != null) {
             while (true) {
                 val chunk = line().substringBefore(';')
-                if (!chunk.matches(Regex("[0-9a-fA-F]+"))) throw HttpFailure(400)
+                if (!HEX_REGEX.matches(chunk)) throw HttpFailure(400)
                 val count = chunk.toLongOrNull(16) ?: throw HttpFailure(413)
                 if (count > MAX_BODY) throw HttpFailure(413)
                 if (count == 0L) {
@@ -233,5 +233,8 @@ internal class BridgeHttpServer(
 
     private companion object {
         const val MAX_BODY = 1024 * 1024
+        val HEADER_NAME_REGEX = Regex("[!#$%&'*+.^_`|~0-9a-z-]+")
+        val DIGITS_REGEX = Regex("[0-9]+")
+        val HEX_REGEX = Regex("[0-9a-fA-F]+")
     }
 }

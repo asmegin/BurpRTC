@@ -13,6 +13,10 @@ import java.util.UUID
 
 /** Passive native WS decoding, including escaped SDP and Socket.IO JSON envelopes. */
 object RtcDecoder {
+    private val ICE_URL_REGEX = Regex("(?i)turns?:|stuns?:")
+    private val SOCKET_IO_PREFIX_REGEX = Regex("^4[0-6](?:/[^,]*,)?[0-9]*[\\[{]")
+    private val SIP_LINE_REGEX = Regex("^(SIP/2.0 [0-9]{3}|[A-Z]+ sips?:\\S+ SIP/2.0)\\r?\\n")
+
     data class Decoded(val sdps: List<String>, val candidates: List<String>, val iceServers: List<JsonObject>,
                        val identifiers: Map<String, List<String>>, val sip: Boolean, val truncated: Boolean)
     fun decode(text: String, subprotocol: String = ""): Decoded {
@@ -24,7 +28,7 @@ object RtcDecoder {
             if (depth > 12) return
             when (value) {
                 is JsonObject -> {
-                    if (value["urls"] != null && value["urls"].toString().contains(Regex("(?i)turns?:|stuns?:"))) servers += value
+                    if (value["urls"] != null && ICE_URL_REGEX.containsMatchIn(value["urls"].toString())) servers += value
                     value.forEach { (key, item) ->
                         if (key.lowercase() in setOf("room", "roomid", "tenant", "tenantid", "participantid", "producerid", "consumerid", "streamid", "recordingid"))
                             (item as? JsonPrimitive)?.contentOrNull?.let { ids.getOrPut(key) { mutableListOf() }.add(it) }
@@ -42,10 +46,10 @@ object RtcDecoder {
                 else -> Unit
             }
         }
-        val payload = if (Regex("^4[0-6](?:/[^,]*,)?[0-9]*[\\[{]").containsMatchIn(text)) text.dropWhile { it != '[' && it != '{' } else text
+        val payload = if (SOCKET_IO_PREFIX_REGEX.containsMatchIn(text)) text.dropWhile { it != '[' && it != '{' } else text
         if (boundedJson(payload)) runCatching { Json.parseToJsonElement(payload) }.getOrNull()?.let { visit(it, 0) }
         if (text.startsWith("v=0")) sdps += text
-        val sip = (subprotocol.split(',').any { it.trim().equals("sip", true) } || Regex("^(SIP/2.0 [0-9]{3}|[A-Z]+ sips?:\\S+ SIP/2.0)\\r?\\n").containsMatchIn(text))
+        val sip = (subprotocol.split(',').any { it.trim().equals("sip", true) } || SIP_LINE_REGEX.containsMatchIn(text))
         if (sip) text.substringAfter("\r\n\r\n", "").takeIf { it.startsWith("v=0") }?.let(sdps::add)
         return Decoded(sdps.take(32), candidates.take(128), servers.distinct().take(32), ids.mapValues { it.value.distinct().take(32) }, sip, false)
     }
@@ -61,9 +65,8 @@ class RtcCapture(private val config: ConfigStore, private val scope: ScopeGate, 
         val raw = buildJsonObject { put("type", type); put("frame", url); put("detail", detail); put("observedAt", Instant.now().toString()); data.forEach { (k, v) -> put(k, v) } }
         telemetry.add(TelemetryEvent(telemetry.nextSeq(), Instant.now().toString(), type, url, "", false, detail, raw.toString()))
     }
-    fun http(url: String, content: String, contentType: String, headers: JsonArray) {
+    fun httpSignaling(url: String, content: String, contentType: String) {
         if (!allowed(url)) return
-        record("original-policy", url, "Original response policy before injection", buildJsonObject { put("headers", headers); put("contentType", contentType); put("instrumented", config.config.injectionEnabled) })
         if (contentType.contains("json", true) || contentType.contains("sdp", true) || contentType.contains("event-stream", true)) {
             if (contentType.contains("event-stream", true)) content.lineSequence().filter { it.startsWith("data:") }.take(128).forEach { decode(url, "http-sse", it.removePrefix("data:").trimStart(), "", "response") }
             else decode(url, "http", content, "", "response")

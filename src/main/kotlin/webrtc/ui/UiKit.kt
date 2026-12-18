@@ -78,7 +78,7 @@ object UiKit {
         add(JLabel(title).apply { putClientProperty("webrtc.role", "section") }, BorderLayout.NORTH)
         add(body, BorderLayout.CENTER)
     }
-    fun disclosure(title: String, body: JComponent, open: Boolean = false) = JPanel(BorderLayout(0, 4)).apply {
+    fun disclosure(title: String, body: JComponent, open: Boolean = false, onOpen: (() -> Unit)? = null) = JPanel(BorderLayout(0, 4)).apply {
         border = BorderFactory.createCompoundBorder(RoundBorder(), BorderFactory.createEmptyBorder(3, 10, 3, 10))
         val toggle = quiet(JButton()).apply {
             horizontalAlignment = SwingConstants.LEFT
@@ -86,7 +86,11 @@ object UiKit {
         }
         fun update() { toggle.text = (if (body.isVisible) "▾  " else "▸  ") + title }
         body.isVisible = open; update()
-        toggle.addActionListener { body.isVisible = !body.isVisible; update(); revalidate(); repaint() }
+        toggle.addActionListener {
+            body.isVisible = !body.isVisible
+            update(); revalidate(); repaint()
+            if (body.isVisible) onOpen?.invoke()
+        }
         add(toggle, BorderLayout.NORTH); add(body, BorderLayout.CENTER)
     }
     fun stack(vararg components: JComponent) = JPanel().apply {

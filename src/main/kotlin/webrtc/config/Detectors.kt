@@ -40,17 +40,19 @@ object Detectors {
      * it flags only explicitly weak crypto, not missing observations or standard
      * suites (e.g. HMAC-SHA1 SRTP auth is normal, not a finding).
      */
-    fun analyzeTransportSecurity(detail: String): List<String> {
-        // Anchor to start/whitespace so "tls=" does not match inside "dtls=".
-        fun value(key: String): String =
-            Regex("""(?:^|\s)$key=([^\s]+)""").find(detail)?.groupValues?.get(1)?.trim().orEmpty()
+    private val weakDtlsRegex = Regex("(?i)_NULL_|_RC4_|_DES_|_EXPORT|_MD5\\b")
+    private val dtlsKeyRegex = Regex("""(?:^|\s)dtls=([^\s]+)""")
+    private val srtpKeyRegex = Regex("""(?:^|\s)srtp=([^\s]+)""")
+    private val tlsKeyRegex = Regex("""(?:^|\s)tls=([^\s]+)""")
+    private val sdpAttrNameRegex = Regex("""(?im)^a=([A-Za-z0-9-]+)""")
 
-        val dtls = value("dtls")
-        val srtp = value("srtp")
-        val tls = value("tls")
+    fun analyzeTransportSecurity(detail: String): List<String> {
+        val dtls = dtlsKeyRegex.find(detail)?.groupValues?.get(1)?.trim().orEmpty()
+        val srtp = srtpKeyRegex.find(detail)?.groupValues?.get(1)?.trim().orEmpty()
+        val tls = tlsKeyRegex.find(detail)?.groupValues?.get(1)?.trim().orEmpty()
         val findings = mutableListOf<String>()
 
-        if (Regex("(?i)_NULL_|_RC4_|_DES_|_EXPORT|_MD5\\b").containsMatchIn(dtls))
+        if (weakDtlsRegex.containsMatchIn(dtls))
             findings += "Weak DTLS cipher negotiated: $dtls."
 
         if (srtp.contains("NULL", ignoreCase = true))
@@ -62,9 +64,16 @@ object Detectors {
         return findings
     }
 
-    fun transportValue(detail: String, key: String): String? =
-        Regex("(?:^|\\s)${Regex.escape(key)}=([^\\s]+)").find(detail)?.groupValues?.get(1)
+    fun transportValue(detail: String, key: String): String? {
+        val regex = when (key) {
+            "dtls" -> dtlsKeyRegex
+            "srtp" -> srtpKeyRegex
+            "tls" -> tlsKeyRegex
+            else -> Regex("(?:^|\\s)${Regex.escape(key)}=([^\\s]+)")
+        }
+        return regex.find(detail)?.groupValues?.get(1)
             ?.takeUnless { it in setOf("?", "unknown", "undefined", "null") }
+    }
 
     /** True if the SDP offers SDES (`a=crypto:`), i.e. media keys carried in cleartext SDP. */
     fun usesSdesKeys(sdp: String): Boolean = SdpDocument.parse(sdp).let { doc ->
@@ -213,7 +222,7 @@ object Detectors {
 
     /** Distinct `a=` attribute names in SDP, e.g. ["fingerprint", "setup", "rtcp-mux"]. */
     fun attributeNames(sdp: String): List<String> =
-        Regex("""(?im)^a=([A-Za-z0-9-]+)""").findAll(sdp).map { it.groupValues[1].lowercase() }.distinct().toList()
+        sdpAttrNameRegex.findAll(sdp).map { it.groupValues[1].lowercase() }.distinct().toList()
 
     /** Media sections (audio/video) that do not declare `a=rtcp-mux`. */
     fun mediaSectionsWithoutRtcpMux(sdp: String): Int =

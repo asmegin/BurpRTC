@@ -14,6 +14,9 @@ data class Canary(val id: String, val context: String, val createdAt: String, va
 
 data class CanaryPayload(val label: String, val value: String)
 
+/** One classified canary reflection observed in traffic. */
+data class CanaryReflection(val canary: Canary, val url: String, val channel: String, val markup: String, val excerpt: String)
+
 /** One out-of-band interaction (Burp Collaborator) associated with a canary by its custom data. */
 data class OutOfBandHit(val id: String, val customData: String?, val type: String, val clientIp: String, val time: String, val detail: String)
 
@@ -54,7 +57,7 @@ class CanaryRegistry(
     /** Creates and persists a canary. [purpose] is "xss" (markup payloads) or "callback" (a URL for SSRF/webhook fields). */
     @Synchronized fun create(context: String, purpose: String = "xss"): Canary {
         require(purpose in setOf("xss", "callback")) { "Unknown canary purpose" }
-        val label = context.trim().replace(Regex("[^A-Za-z0-9 _./-]"), "").take(48).ifBlank { "unlabelled" }
+        val label = context.trim().replace(UNSAFE_LABEL_CHARS_REGEX, "").take(48).ifBlank { "unlabelled" }
         val id = PREFIX + (1..10).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("")
         val host = runCatching { outOfBand()?.payload(id) }.getOrNull().orEmpty()
         require(purpose != "callback" || host.isNotBlank()) { "Callback canaries need Burp Collaborator (Burp Suite Professional)" }
@@ -95,17 +98,18 @@ class CanaryRegistry(
     }
 
     /** Passive: reports where a canary comes back in traffic and whether its markup survived. */
-    fun scan(text: String, url: String, channel: String) {
-        if (!text.contains(PREFIX) || text.length > 2_000_000) return
+    fun scan(text: String, url: String, channel: String): List<CanaryReflection> {
+        if (!text.contains(PREFIX) || text.length > 2_000_000) return emptyList()
         val decoded = text.replace("\\u003c", "<").replace("\\u003C", "<").replace("\\u003e", ">").replace("\\u003E", ">")
             .replace("\\\"", "\"").replace("\\/", "/")
+        val found = mutableListOf<CanaryReflection>()
         // One classification per canary per response: any occurrence with intact markup wins.
         for ((id, matches) in MARKER.findAll(decoded).take(64).groupBy { it.value }) {
             val canary = byId(id) ?: continue
             val windows = matches.map { decoded.substring(maxOf(0, it.range.first - 120), minOf(decoded.length, it.range.last + 120)) }
             val markup = when {
-                windows.any { Regex("(?i)<(img|svg)\\b|\"><|javascript:|\\{\\{constructor").containsMatchIn(it) } -> "intact"
-                windows.any { Regex("(?i)&lt;|&#0*60;|&#x0*3c;|%3c").containsMatchIn(it) } -> "encoded"
+                windows.any { INTACT_MARKUP_REGEX.containsMatchIn(it) } -> "intact"
+                windows.any { ENCODED_MARKUP_REGEX.containsMatchIn(it) } -> "encoded"
                 else -> "none"
             }
             val window = windows.first()
@@ -115,7 +119,9 @@ class CanaryRegistry(
                 put("canaryId", canary.id); put("context", canary.context); put("url", url); put("channel", channel)
                 put("markup", markup); put("encoded", (markup != "intact").toString()); put("excerpt", window)
             })
+            found += CanaryReflection(canary, url, channel, markup, window)
         }
+        return found
     }
 
     /** Polls Collaborator once; returns the number of new interactions recorded. */
@@ -157,5 +163,8 @@ class CanaryRegistry(
         const val PREFIX = "wrtcx"
         const val MAX = 500
         val MARKER = Regex("wrtcx[a-z0-9]{10}")
+        private val UNSAFE_LABEL_CHARS_REGEX = Regex("[^A-Za-z0-9 _./-]")
+        private val INTACT_MARKUP_REGEX = Regex("(?i)<(img|svg)\\b|\"><|javascript:|\\{\\{constructor")
+        private val ENCODED_MARKUP_REGEX = Regex("(?i)&lt;|&#0*60;|&#x0*3c;|%3c")
     }
 }

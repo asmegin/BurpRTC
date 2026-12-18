@@ -48,9 +48,14 @@ object SecurityTestReport {
             ?.detail ?: results.lastOrNull { it.status in setOf(Status.OBSERVED, Status.COMPLETED) }?.detail
     }
     private val json = Json { ignoreUnknownKeys = true }
+    private val turnPrefixRegex = Regex("^turns?:", RegexOption.IGNORE_CASE)
+    private val sdpMediaAvRegex = Regex("(?m)^m=(audio|video)\\s")
+    private val legacyTlsAcceptedRegex = Regex("^(ssl [23] 0|tls 1 [01]) accepted by the listener$", RegexOption.IGNORE_CASE)
+    private val whitespaceRegex = Regex("\\s+")
+    private val backtickRunRegex = Regex("`+")
     private fun objectOf(event: TelemetryEvent) = runCatching { json.parseToJsonElement(event.raw).jsonObject }.getOrNull()
     private fun JsonObject?.str(key: String) = (this?.get(key) as? JsonPrimitive)?.contentOrNull
-    private fun isTurnProbe(obj: JsonObject?): Boolean = obj.str("url")?.let { Regex("^turns?:", RegexOption.IGNORE_CASE).containsMatchIn(it) } == true ||
+    private fun isTurnProbe(obj: JsonObject?): Boolean = obj.str("url")?.let { turnPrefixRegex.containsMatchIn(it) } == true ||
         obj.str("expected") == "relay" || obj.str("candidateType") == "relay" ||
         (obj?.get("counts") as? JsonObject).str("relay")?.toIntOrNull()?.let { it > 0 } == true
     private fun state(value: String?): Status = when (value?.lowercase()) {
@@ -95,7 +100,7 @@ object SecurityTestReport {
             add(SecurityArea.SDP, "Passive SDP attribute / codec audit", if (audits.any { it.finding }) Status.FINDING else if (audits.isNotEmpty()) Status.REVIEW else Status.OBSERVED,
                 "${source(event)}: ${event.type}; codecs=${Detectors.enumerateCodecs(sdp).joinToString(", ").ifEmpty { "not captured" }}. " +
                     audits.joinToString(" ") { it.text }.ifEmpty { "No attribute issue identified in the captured description; this is a passive review." }, listOf(event))
-            val hasRtp = Regex("(?m)^m=(audio|video)\\s").containsMatchIn(sdp)
+            val hasRtp = sdpMediaAvRegex.containsMatchIn(sdp)
             if (hasRtp) add(SecurityArea.MEDIA, "SDP media keying", if (Detectors.usesSdesKeys(sdp)) Status.REVIEW else Status.OBSERVED,
                 "${source(event)}: ${if (Detectors.usesSdesKeys(sdp)) "SDES a=crypto keys available to signaling participants; HTTPS may protect them in transit" else "No SDES a=crypto keys in this description"}. This does not prove negotiated SRTP or SRTCP protection.", listOf(event), checks = setOf(CoverageCheck.SRTP_SECURITY))
             if (hasRtp || sdp.contains("m=application")) add(SecurityArea.DTLS, "Advertised fingerprint / DTLS setup", if (!Detectors.hasDtlsFingerprint(sdp)) Status.REVIEW else Status.OBSERVED,
@@ -171,7 +176,7 @@ object SecurityTestReport {
             val text = detail(event)
             for ((area, keys) in listOf(SecurityArea.MEDIA to listOf("srtp"), SecurityArea.DTLS to listOf("dtls", "tls"))) {
                 val descriptions = sdpEvents.filter { it.frame == event.frame && it.pcId == event.pcId && objectOf(it).str("agent") == objectOf(event).str("agent") }.mapNotNull { objectOf(it).str("sdp") }
-                val dataOnly = descriptions.any { it.contains("m=application") } && descriptions.none { Regex("(?m)^m=(audio|video)\\s").containsMatchIn(it) }
+                val dataOnly = descriptions.any { it.contains("m=application") } && descriptions.none { sdpMediaAvRegex.containsMatchIn(it) }
                 val values = keys.mapNotNull { key -> Detectors.transportValue(text, key)?.let { "$key=$it" } }.joinToString(" ")
                 val findings = Detectors.analyzeTransportSecurity(values)
                 add(area, if (area == SecurityArea.MEDIA) "Negotiated SRTP profile" else "Negotiated DTLS cipher / version",
@@ -375,7 +380,7 @@ object SecurityTestReport {
                         finding.str("check") in tlsProtocolChecks -> setOf(CoverageCheck.TLS_VERSION)
                         // Compatibility with the 1.0.3/1.0.4 runner's untagged observations.
                         finding.str("text")?.startsWith("Weak cipher suite(s) accepted:") == true -> setOf(CoverageCheck.TLS_CIPHER)
-                        Regex("^(ssl [23] 0|tls 1 [01]) accepted by the listener$", RegexOption.IGNORE_CASE).matches(finding.str("text").orEmpty()) -> setOf(CoverageCheck.TLS_VERSION)
+                        legacyTlsAcceptedRegex.matches(finding.str("text").orEmpty()) -> setOf(CoverageCheck.TLS_VERSION)
                         else -> emptySet()
                     })
             }
@@ -403,7 +408,7 @@ object SecurityTestReport {
     /** One line per check; support and execution state remain separate. Full values live in the evidence tables. */
     fun summaryText(summary: CheckSummary): String = buildString {
         append("${summary.check.title} — ${summary.check.support.label}; ${summary.statuses}. ${summary.check.scope}")
-        summary.observation?.let { append(" Result: ${it.replace(Regex("\\s+"), " ").take(200)}${if (it.length > 200) "…" else ""}") }
+        summary.observation?.let { append(" Result: ${it.replace(whitespaceRegex, " ").take(200)}${if (it.length > 200) "…" else ""}") }
     }
 
     fun summaryMarkdown(sections: List<Section>): String = buildString {
@@ -421,7 +426,7 @@ object SecurityTestReport {
                 val check = summary.check
                 append("- **${check.title}** — ${check.support.label}; ${summary.statuses}. ${check.scope}")
                 summary.observation?.let {
-                    val text = it.replace(Regex("\\s+"), " ")
+                    val text = it.replace(whitespaceRegex, " ")
                     append(" Result: ${cell(text.take(200))}${if (text.length > 200) "…" else ""}")
                 }
                 appendLine(" [Details / next step](#check-${check.name.lowercase()}).")
@@ -480,7 +485,7 @@ object SecurityTestReport {
                 appendLine()
                 appendLine("Time: ${cell(event.time)} · Frame: ${cell(event.frame)} · Peer: ${cell(event.pcId)}")
                 appendLine()
-                val fence = "`".repeat(maxOf(3, (Regex("`+").findAll(event.raw).maxOfOrNull { it.value.length } ?: 0) + 1))
+                val fence = "`".repeat(maxOf(3, (backtickRunRegex.findAll(event.raw).maxOfOrNull { it.value.length } ?: 0) + 1))
                 appendLine("${fence}json"); appendLine(event.raw); appendLine(fence); appendLine()
             }
             authz.forEachIndexed { index, result ->
@@ -494,7 +499,7 @@ object SecurityTestReport {
                     "Replay response" to result.requestResponse?.response()).forEach { (title, message) ->
                     if (message != null) {
                         val raw = message.toString()
-                        val fence = "`".repeat(maxOf(3, (Regex("`+").findAll(raw).maxOfOrNull { it.value.length } ?: 0) + 1))
+                        val fence = "`".repeat(maxOf(3, (backtickRunRegex.findAll(raw).maxOfOrNull { it.value.length } ?: 0) + 1))
                         appendLine("**$title**"); appendLine(); appendLine("${fence}http"); appendLine(raw); appendLine(fence); appendLine()
                     }
                 }

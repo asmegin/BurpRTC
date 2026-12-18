@@ -212,4 +212,46 @@ class InjectorHandlerTest {
             assertEquals(html, out.bodyToString())
         }
     }
+
+    @Test fun `custom agent script is cached across responses and invalidated on config change`() {
+        val tempFile1 = java.nio.file.Files.createTempFile("custom-agent-1-", ".js").toFile()
+        val tempFile2 = java.nio.file.Files.createTempFile("custom-agent-2-", ".js").toFile()
+        try {
+            tempFile1.writeText("/* custom-v1 */")
+            tempFile2.writeText("/* custom-v2 */")
+            val api = api()
+            val config = ConfigStore(api)
+            config.save(config.config.copy(injectionEnabled = true, hostAllowList = listOf("video.example"), agentJsPath = tempFile1.absolutePath))
+            val handler = InjectorHandler(api, config, ScopeGate(api), { true })
+            val originalFactory = ObjectFactoryLocator.FACTORY
+            ObjectFactoryLocator.FACTORY = proxy(MontoyaObjectFactory::class.java) { method, args ->
+                check(method == "responseResult") { method }
+                proxy(ResponseReceivedAction::class.java) { actionMethod, _ ->
+                    check(actionMethod == "response") { actionMethod }
+                    args!![0]
+                }
+            }
+            try {
+                val headers = listOf(header("Content-Type", "text/html"))
+                val first = handler.handleHttpResponseReceived(response(headers, html)).response().bodyToString()
+                assertContains(first, "/* custom-v1 */")
+
+                // Overwrite file without changing config: cached content is reused without disk re-read.
+                tempFile1.writeText("/* custom-v1-modified */")
+                val second = handler.handleHttpResponseReceived(response(headers, html)).response().bodyToString()
+                assertContains(second, "/* custom-v1 */")
+                assertFalse(second.contains("/* custom-v1-modified */"))
+
+                // Config change invalidates cache so updated path is loaded on next response.
+                config.save(config.config.copy(agentJsPath = tempFile2.absolutePath))
+                val third = handler.handleHttpResponseReceived(response(headers, html)).response().bodyToString()
+                assertContains(third, "/* custom-v2 */")
+            } finally {
+                ObjectFactoryLocator.FACTORY = originalFactory
+            }
+        } finally {
+            tempFile1.delete()
+            tempFile2.delete()
+        }
+    }
 }

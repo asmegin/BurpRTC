@@ -19,7 +19,7 @@ class BuildInfoTest {
 
     @Test fun `loaded message names the extension and version`() {
         val message = BuildInfo.loadedMessage()
-        assertTrue(message.startsWith("BurpRTC v"), message)
+        assertTrue(message.startsWith("BurpRTC, WebRTC Security Analyzer v"), message)
         assertTrue(message.endsWith(" loaded"), message)
     }
 

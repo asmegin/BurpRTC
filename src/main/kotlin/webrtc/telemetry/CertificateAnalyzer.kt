@@ -82,15 +82,16 @@ object CertificateAnalyzer {
         return digest.joinToString(":") { "%02X".format(it) }
     }
 
+    private val whitespaceRegex = Regex("\\s")
+    private val sdpFingerprintRegex = Regex("""(?im)^a=fingerprint:(\S+)\s+(\S+)""")
+
     fun normalizeFingerprint(value: String): String =
-        value.replace(":", "").replace(Regex("\\s"), "").uppercase()
+        value.replace(":", "").replace(whitespaceRegex, "").uppercase()
 
     /** Values of every `a=fingerprint:<algo> <value>` line in the captured SDP texts. */
-    fun sdpFingerprints(sdpTexts: List<String>): List<Pair<String, String>> {
-        val regex = Regex("""(?im)^a=fingerprint:(\S+)\s+(\S+)""")
-        return sdpTexts.flatMap { sdp -> regex.findAll(sdp).map { it.groupValues[1].lowercase() to it.groupValues[2] } }
+    fun sdpFingerprints(sdpTexts: List<String>): List<Pair<String, String>> =
+        sdpTexts.flatMap { sdp -> sdpFingerprintRegex.findAll(sdp).map { it.groupValues[1].lowercase() to it.groupValues[2] } }
             .distinct()
-    }
 
     /**
      * Plain-English findings for parsed certificates against the SDP fingerprints.

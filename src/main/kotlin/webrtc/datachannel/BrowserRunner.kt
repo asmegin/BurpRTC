@@ -9,12 +9,19 @@ import webrtc.config.ConfigStore
 import webrtc.telemetry.TelemetryEvent
 import webrtc.telemetry.TelemetryTableModel
 import java.io.File
+import java.nio.file.ClosedWatchServiceException
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardWatchEventKinds
 import kotlin.io.path.deleteRecursively
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Integrated browser runner. Launches one isolated Chromium per configured session, routed
@@ -36,6 +43,11 @@ class BrowserRunner(
     }
 
     private val live = ConcurrentHashMap<String, Live>()
+    private val agentSignal = AtomicReference(CompletableFuture<Unit>())
+
+    init {
+        controller.onAgentStateChange { agentSignal.getAndSet(CompletableFuture()).complete(Unit) }
+    }
 
     fun sessions(): List<Live> = live.values.filter { it.alive }
     fun live(name: String): Live? = live[name]?.takeIf { it.alive }
@@ -81,9 +93,9 @@ class BrowserRunner(
             runCatching { api?.burpSuite()?.exportProjectOptionsAsJson("proxy.request_listeners") }.getOrNull(),
             runCatching { api?.burpSuite()?.exportUserOptionsAsJson("proxy.request_listeners") }.getOrNull())
         for (text in options) {
-            val port = Regex("\"listener_port\"\\s*:\\s*(\\d+)").find(text)?.groupValues?.get(1) ?: continue
-            val mode = Regex("\"listen_mode\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1).orEmpty()
-            val host = Regex("\"listen_specific_address\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1)?.takeIf { mode == "specific_address" } ?: "127.0.0.1"
+            val port = LISTENER_PORT_REGEX.find(text)?.groupValues?.get(1) ?: continue
+            val mode = LISTEN_MODE_REGEX.find(text)?.groupValues?.get(1).orEmpty()
+            val host = LISTEN_ADDR_REGEX.find(text)?.groupValues?.get(1)?.takeIf { mode == "specific_address" } ?: "127.0.0.1"
             return "$host:$port"
         }
         return "127.0.0.1:8080"
@@ -127,8 +139,8 @@ class BrowserRunner(
         val profile = if (cfg.keepProfiles) Path.of(System.getProperty("user.home"), ".webrtc-testsuite", "profiles", session.name)
             else Files.createTempDirectory("webrtc-runner-")
         Files.createDirectories(profile)
-        val portFile = profile.resolve("DevToolsActivePort").toFile()
-        portFile.delete()
+        val portFile = profile.resolve("DevToolsActivePort")
+        Files.deleteIfExists(portFile)
         val args = mutableListOf(exe.absolutePath, "--user-data-dir=$profile", "--remote-debugging-port=0", "--proxy-server=http://${proxy()}",
             // A fresh profile does not trust Burp's CA; this browser is only used for the controlled sessions.
             "--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check", "--disable-default-apps",
@@ -139,21 +151,18 @@ class BrowserRunner(
             "--window-size=1100,800")
         if (cfg.headless) args += "--headless=new"
         args += "about:blank"
+        val watcher = FileSystems.getDefault().newWatchService()
+        profile.register(watcher, StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_MODIFY)
         val process = try {
             ProcessBuilder(args).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
         } catch (e: Exception) {
+            runCatching { watcher.close() }
             if (!cfg.keepProfiles) removeTemporaryProfile(profile)
             throw e
         }
         var connection: CdpClient? = null
         try {
-            val deadline = System.currentTimeMillis() + 20000
-            while (!(portFile.isFile && portFile.readLines().size >= 2)) {
-                check(process.isAlive) { "The browser exited during startup (exit code ${runCatching { process.exitValue() }.getOrNull()}). Close other windows using this profile." }
-                check(System.currentTimeMillis() < deadline) { "The browser did not open a DevTools port within 20 s" }
-                Thread.sleep(150)
-            }
-            val (port, path) = portFile.readLines().let { it[0].trim() to it[1].trim() }
+            val (port, path) = awaitDevToolsPort(watcher, portFile, process, 20_000L)
             val cdp = CdpClient.connect("ws://127.0.0.1:$port$path")
             connection = cdp
             val targets = cdp.call("Target.getTargets")["targetInfos"] as? JsonArray
@@ -300,7 +309,21 @@ class BrowserRunner(
             "reload" -> session.cdp.call("Page.reload", sessionId = session.page)
             "sleep" -> Thread.sleep(step.timeoutMs)
             "offline" -> { setOffline(name, true); try { Thread.sleep(step.timeoutMs) } finally { setOffline(name, false) } }
-            "waitchannel" -> poll(step.timeoutMs) { agentFor(name)?.let(::hasTransport) == true }
+            "waitchannel" -> {
+                val deadline = System.currentTimeMillis() + step.timeoutMs
+                while (agentFor(name)?.let(::hasTransport) != true) {
+                    check(!cancelled()) { "Stopped" }
+                    val remaining = deadline - System.currentTimeMillis()
+                    check(remaining > 0L) { "Timed out after ${step.timeoutMs} ms" }
+                    val signal = agentSignal.get()
+                    if (agentFor(name)?.let(::hasTransport) == true) break
+                    try {
+                        signal.get(minOf(remaining, 1000L), TimeUnit.MILLISECONDS)
+                    } catch (_: TimeoutException) {
+                        // Re-check cancellation and deadline.
+                    }
+                }
+            }
             "wait", "waitjs" -> poll(step.timeoutMs) { runCatching { (evaluate(name, CallControls.script(step)!!, step.frame) as? JsonPrimitive)?.booleanOrNull == true }.getOrDefault(false) }
             else -> evaluate(name, CallControls.script(step)!!, step.frame)
         }
@@ -312,6 +335,66 @@ class BrowserRunner(
     }
 
     private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    companion object {
+        private val LISTENER_PORT_REGEX = Regex("\"listener_port\"\\s*:\\s*(\\d+)")
+        private val LISTEN_MODE_REGEX = Regex("\"listen_mode\"\\s*:\\s*\"([^\"]+)\"")
+        private val LISTEN_ADDR_REGEX = Regex("\"listen_specific_address\"\\s*:\\s*\"([^\"]+)\"")
+    }
+}
+
+internal fun readDevToolsPort(portFile: Path): Pair<String, String>? {
+    if (!Files.isRegularFile(portFile)) return null
+    val lines = runCatching { Files.readAllLines(portFile) }.getOrNull() ?: return null
+    if (lines.size < 2) return null
+    val port = lines[0].trim()
+    val path = lines[1].trim()
+    return if (port.isNotEmpty() && path.isNotEmpty()) port to path else null
+}
+
+/**
+ * Waits for Chromium to write DevToolsActivePort using a directory [java.nio.file.WatchService],
+ * waking immediately on filesystem creation/modification events or early process exit.
+ */
+internal fun awaitDevToolsPort(
+    watcher: java.nio.file.WatchService,
+    portFile: Path,
+    process: Process,
+    timeoutMs: Long = 20_000L
+): Pair<String, String> {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    process.onExit().thenRun { runCatching { watcher.close() } }
+    watcher.use { ws ->
+        while (true) {
+            readDevToolsPort(portFile)?.let { return it }
+            check(process.isAlive) {
+                "The browser exited during startup (exit code ${runCatching { process.exitValue() }.getOrNull()}). Close other windows using this profile."
+            }
+            val remaining = deadline - System.currentTimeMillis()
+            check(remaining > 0L) { "The browser did not open a DevTools port within ${timeoutMs / 1000} s" }
+            val key = try {
+                ws.poll(remaining, TimeUnit.MILLISECONDS)
+            } catch (_: ClosedWatchServiceException) {
+                readDevToolsPort(portFile)?.let { return it }
+                check(process.isAlive) {
+                    "The browser exited during startup (exit code ${runCatching { process.exitValue() }.getOrNull()}). Close other windows using this profile."
+                }
+                error("The browser did not open a DevTools port within ${timeoutMs / 1000} s")
+            }
+            if (key == null) {
+                readDevToolsPort(portFile)?.let { return it }
+                check(process.isAlive) {
+                    "The browser exited during startup (exit code ${runCatching { process.exitValue() }.getOrNull()}). Close other windows using this profile."
+                }
+                error("The browser did not open a DevTools port within ${timeoutMs / 1000} s")
+            }
+            key.pollEvents()
+            if (!key.reset()) {
+                readDevToolsPort(portFile)?.let { return it }
+                error("Profile directory watch was invalidated while waiting for DevToolsActivePort")
+            }
+        }
+    }
 }
 
 /** A browser-wide header override also reaches unrelated subresources and frames. */

@@ -4,19 +4,23 @@ import java.net.InetAddress
 
 /** Literal-only parsing: never resolve hostnames or scan arbitrary text for IP fragments. */
 object IpAddresses {
+    private val IPV6_CHARS_REGEX = Regex("[0-9a-fA-F:.]+")
+    private val IPV4_OCTET_REGEX = Regex("[0-9]{1,3}")
+    private val MDNS_LOCAL_REGEX = Regex("(?i)[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.local")
+
     fun literal(value: String): InetAddress? {
         val text = value.removePrefix("[").removeSuffix("]")
         if (text.contains(':')) {
-            if (!text.matches(Regex("[0-9a-fA-F:.]+"))) return null
+            if (!IPV6_CHARS_REGEX.matches(text)) return null
         } else {
             val parts = text.split('.')
-            if (parts.size != 4 || parts.any { !it.matches(Regex("[0-9]{1,3}")) || it.toInt() !in 0..255 }) return null
+            if (parts.size != 4 || parts.any { !IPV4_OCTET_REGEX.matches(it) || it.toInt() !in 0..255 }) return null
         }
         return runCatching { InetAddress.getByName(text) }.getOrNull()
     }
 
     fun normalize(value: String): String? {
-        if (value.matches(Regex("(?i)[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.local"))) return value.lowercase()
+        if (MDNS_LOCAL_REGEX.matches(value)) return value.lowercase()
         return literal(value)?.takeUnless { it.isAnyLocalAddress }?.hostAddress?.lowercase()
     }
 

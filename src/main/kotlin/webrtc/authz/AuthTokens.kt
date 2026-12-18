@@ -15,6 +15,7 @@ object AuthTokens {
     private val names = setOf("token", "jwt", "access_token", "accesstoken", "auth_token", "authtoken",
         "session_token", "sessiontoken", "id_token", "idtoken", "api_key", "apikey", "session", "session_id", "sessionid", "auth")
     private val csrf = setOf("csrf", "csrf_token", "csrftoken", "xsrf", "xsrf_token", "xsrf-token", "_csrf")
+    private val bearerPrefixRegex = Regex("(?i)^Bearer\\s+")
     fun tokenName(name: String) = name.lowercase() in names
     private fun authName(name: String) = tokenName(name) || name.lowercase() in csrf
     fun origin(url: String): String? = runCatching {
@@ -75,7 +76,7 @@ object AuthTokens {
     fun hasCredentials(id: IdentityProfile) = id.headers.keys.any { !it.equals("X-CSRF-Token", true) && !it.equals("X-XSRF-Token", true) } ||
         id.queryTokens.keys.any { it.lowercase() !in csrf } || id.bodyTokens.keys.any { it.substringAfterLast('/').lowercase() !in csrf }
     fun values(id: IdentityProfile): List<String> = id.headers.values.flatMap { value ->
-        listOf(value.replaceFirst(Regex("(?i)^Bearer\\s+"), "")) + value.split(';').map { it.trim().substringAfter('=', "") }
+        listOf(value.replaceFirst(bearerPrefixRegex, "")) + value.split(';').map { it.trim().substringAfter('=', "") }
     } + id.queryTokens.values + id.bodyTokens.values
     fun jwtClaims(value: String): JsonObject? = runCatching {
         val parts = value.split('.')

@@ -18,7 +18,6 @@ import webrtc.canary.CanaryRegistry
 import webrtc.canary.OutOfBand
 import webrtc.canary.OutOfBandHit
 import webrtc.config.ConfigStore
-import webrtc.telemetry.PolicyAudit
 import webrtc.telemetry.TelemetryEvent
 import webrtc.telemetry.TelemetryTableModel
 import java.net.URI
@@ -57,14 +56,22 @@ class BurpCollaborator(private val api: MontoyaApi, private val loadSecret: () -
  * into Burp's own reporting. Generic header issues that Burp's passive scanner
  * already raises (HSTS, cookie flags, framing) are left to Burp to avoid duplicates.
  */
-class IssueReporter(private val sink: (Spec) -> Unit, private val config: ConfigStore, private val telemetry: TelemetryTableModel) {
+class IssueReporter(
+    private val sink: (Spec) -> Unit,
+    private val config: ConfigStore,
+    private val telemetry: TelemetryTableModel,
+    private val logOutput: (String) -> Unit = {}
+) {
     data class Spec(val key: String, val name: String, val detail: String, val remediation: String, val baseUrl: String,
                     val severity: AuditIssueSeverity, val confidence: AuditIssueConfidence, val background: String,
                     val evidence: List<HttpRequestResponse> = emptyList())
     private val reported = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun attach() = telemetry.onEvent { runCatching { onEvent(it) } }
+    fun attach() = telemetry.onEvent { event ->
+        runCatching { onEvent(event) }
+            .onFailure { logOutput("[issues] Failed to process '${event.type}' finding: ${it.message ?: it.javaClass.simpleName}") }
+    }
 
     fun report(spec: Spec): Boolean {
         if (!config.config.burpIssues) return false
@@ -73,9 +80,11 @@ class IssueReporter(private val sink: (Spec) -> Unit, private val config: Config
             while (reported.size > 10_000) reported.remove(reported.first())
         }
         val baseUrl = httpUrl(spec.baseUrl) ?: return false
-        sink(spec.copy(baseUrl = baseUrl))
         val raw = buildJsonObject { put("type", "burp-issue"); put("frame", baseUrl); put("detail", "Burp issue added: ${spec.name}"); put("severity", spec.severity.name); put("key", spec.key) }
         telemetry.add(TelemetryEvent(telemetry.nextSeq(), Instant.now().toString(), "burp-issue", baseUrl, "", false, "Burp issue added: ${spec.name}", raw.toString()))
+        runCatching { sink(spec.copy(baseUrl = baseUrl)) }.onFailure { err ->
+            logOutput("[issues] Could not add '${spec.name}' to Burp site map (Burp Scanner / Professional may be unavailable): ${err.message ?: err.javaClass.simpleName}")
+        }
         return true
     }
 
@@ -117,17 +126,11 @@ class IssueReporter(private val sink: (Spec) -> Unit, private val config: Config
                 "${event.frame}: ${o.str("detail")}.", "Stop every captured MediaStreamTrack (track.stop()) when a call ends or screen sharing stops.",
                 event.frame, AuditIssueSeverity.LOW, AuditIssueConfidence.FIRM,
                 "The agent checked the capture tracks 3 seconds after the last RTCPeerConnection on the page closed."))
-            "message-sent" -> if (Regex("(?i)token|jwt|session|password|secret|auth").containsMatchIn(o.str("data").orEmpty()))
+            "message-sent" -> if (SENSITIVE_POSTMESSAGE_REGEX.containsMatchIn(o.str("data").orEmpty()))
                 report(Spec("postmessage-star|${event.frame.substringBefore('?')}", "Sensitive data sent with postMessage to any origin",
                     "${event.frame} posted a message with target origin \"*\" containing token-like data:\n${o.str("data")}",
                     "Always pass the exact expected target origin to postMessage.", event.frame, AuditIssueSeverity.MEDIUM, AuditIssueConfidence.TENTATIVE,
                     "A wildcard target origin delivers the message to whatever page currently embeds or opened the frame."))
-            "original-policy" -> PolicyAudit.audit(listOf(event)).filter { it.webrtcSpecific }.forEach { issue ->
-                report(Spec("policy|${issue.key}", issue.title + " (WebRTC)", issue.detail,
-                    "Restrict camera, microphone and display-capture with Permissions-Policy and keep bearer tokens out of URLs.",
-                    issue.url, if (issue.level == PolicyAudit.Level.REVIEW) AuditIssueSeverity.LOW else AuditIssueSeverity.INFORMATION,
-                    AuditIssueConfidence.FIRM, "Evaluated on the original response headers, before the extension's agent injection changed them."))
-            }
             "assessment-result" -> {
                 val outcome = o?.get("outcome") as? JsonObject
                 if (outcome.str("security") == "policy-violation") report(Spec("assessment|${outcome.str("testId")}|${outcome.str("target")}",
@@ -180,6 +183,7 @@ class IssueReporter(private val sink: (Spec) -> Unit, private val config: Config
         }
     }.getOrNull()
     companion object {
+        private val SENSITIVE_POSTMESSAGE_REGEX = Regex("(?i)token|jwt|session|password|secret|auth")
         private fun html(text: String) = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
         /** Builds the Burp issue; only callable inside Burp, where Montoya's factories exist. */
         fun toAuditIssue(spec: Spec): AuditIssue = AuditIssue.auditIssue(spec.name, html(spec.detail), html(spec.remediation), spec.baseUrl,

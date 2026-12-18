@@ -24,6 +24,10 @@ import webrtc.tls.TlsScanRunner
 import webrtc.authz.AuthzResult
 import webrtc.report.SecurityTestReport
 import webrtc.report.CoverageSupport
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Runs the saved Scan All selection and reports real execution and missing inputs.
@@ -47,13 +51,34 @@ class RunAllController(
     enum class Level { HEAD, OK, INFO, WARN, FINDING, FAIL, SKIP }
     data class Line(val level: Level, val text: String)
 
+    private class JobWaiter {
+        val started = CompletableFuture<String>()
+        val done = CompletableFuture<String>()
+    }
+
     @Volatile private var cancelled = false
     private val json = Json { ignoreUnknownKeys = true }
+    private val jobWaiters = ConcurrentHashMap<String, JobWaiter>()
+
+    init {
+        controller.onJobStateChange { commandId, state -> onJobState(commandId, state) }
+    }
+
+    private fun onJobState(commandId: String, state: String) {
+        jobWaiters[commandId]?.let { waiter ->
+            if (state != "queued") waiter.started.complete(state)
+            if (state !in ACTIVE_STATES) waiter.done.complete(state)
+        }
+    }
 
     /** Already-captured metadata for the report; never queues a request. */
     fun observedSignalingEndpoints(): List<SignalingMetadata.Endpoint> = runCatching { signalingEndpoints() }.getOrDefault(emptyList())
 
-    fun requestStop() { cancelled = true; tlsRunner?.stop(); assessments?.stop(); dataChannelRunner?.stop(); controller.cancelAll() }
+    fun requestStop() {
+        cancelled = true
+        jobWaiters.values.forEach { w -> w.started.complete("cancelled"); w.done.complete("cancelled") }
+        tlsRunner?.stop(); assessments?.stop(); dataChannelRunner?.stop(); controller.cancelAll()
+    }
     fun reset() { cancelled = false }
 
     /** Runs the whole sequence, emitting report lines through [emit]. Call off the EDT. */
@@ -364,8 +389,8 @@ class RunAllController(
             val label = "${event.frame} ${event.pcId} ${field(event, "transportId").orEmpty()}".trim()
             val descriptions = events.filter { peerKey(it) == peerKey(event) && it.type in setOf("sdp-local", "sdp-remote") }
                 .mapNotNull { field(it, "sdp") }
-            val hasRtp = descriptions.any { Regex("(?m)^m=(audio|video)\\s").containsMatchIn(it) }
-            val dataOnly = !hasRtp && descriptions.any { Regex("(?m)^m=application\\s").containsMatchIn(it) }
+            val hasRtp = descriptions.any { SDP_MEDIA_AV_REGEX.containsMatchIn(it) }
+            val dataOnly = !hasRtp && descriptions.any { SDP_MEDIA_APP_REGEX.containsMatchIn(it) }
             val findings = Detectors.analyzeTransportSecurity(detail)
             findings.forEach { emit(Line(Level.FINDING, "Transport $label: $it")) }
             val missing = buildList {
@@ -668,26 +693,48 @@ class RunAllController(
         emit(Line(Level.INFO, "$label — queued ${id.take(8)}; waiting for the page to run it…"))
 
         val graceMs = 12000L
-        val startedAt = System.currentTimeMillis()
-        var runningAt = 0L
-        while (true) {
+        val waiter = JobWaiter()
+        jobWaiters[id] = waiter
+        try {
+            val current = controller.jobState(id)
+            if (current == null) onJobState(id, "done") else onJobState(id, current)
             if (cancelled) { controller.cancelJob(id); emit(Line(Level.WARN, "$label — stopped.")); return "cancelled" }
-            val state = controller.jobState(id)
-            if (state == null || state !in setOf("queued", "running")) {
-                val summary = latestSummaryFor(id)
-                val level = if (state == "completed") Level.OK else Level.WARN
-                emit(Line(level, "$label — ${state ?: "done"}${summary?.let { ": $it" } ?: ""}."))
-                return state ?: "done"
-            }
-            if (state == "running" && runningAt == 0L) runningAt = System.currentTimeMillis()
-            val deadline = if (runningAt > 0L) runningAt + budgetMs else startedAt + graceMs
-            if (System.currentTimeMillis() > deadline) {
+
+            val afterQueue = try {
+                waiter.started.get(graceMs, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
                 controller.cancelJob(id)
-                val why = if (runningAt == 0L) "the page never picked it up (still open and in a call, in scope?)" else "it ran past its time budget"
-                emit(Line(Level.WARN, "$label — timed out; $why."))
+                emit(Line(Level.WARN, "$label — timed out; the page never picked it up (still open and in a call, in scope?)."))
                 return "timeout"
             }
-            try { Thread.sleep(400) } catch (_: InterruptedException) { controller.cancelJob(id); return "cancelled" }
+            if (cancelled) { controller.cancelJob(id); emit(Line(Level.WARN, "$label — stopped.")); return "cancelled" }
+
+            val finalState = if (afterQueue !in ACTIVE_STATES) {
+                afterQueue
+            } else {
+                try {
+                    waiter.done.get(budgetMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                } catch (_: TimeoutException) {
+                    controller.cancelJob(id)
+                    emit(Line(Level.WARN, "$label — timed out; it ran past its time budget."))
+                    return "timeout"
+                }
+            }
+            if (cancelled && finalState == "cancelled") {
+                controller.cancelJob(id)
+                emit(Line(Level.WARN, "$label — stopped."))
+                return "cancelled"
+            }
+            val summary = latestSummaryFor(id)
+            val level = if (finalState == "completed") Level.OK else Level.WARN
+            emit(Line(level, "$label — $finalState${summary?.let { ": $it" } ?: ""}."))
+            return finalState
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            controller.cancelJob(id)
+            return "cancelled"
+        } finally {
+            jobWaiters.remove(id, waiter)
         }
     }
 
@@ -697,6 +744,12 @@ class RunAllController(
             val obj = runCatching { json.parseToJsonElement(ev.raw).jsonObject }.getOrNull() ?: return@firstOrNull false
             (obj["commandId"] as? JsonPrimitive)?.contentOrNull == commandId && ev.type != "test-job"
         }?.summary
+
+    companion object {
+        private val ACTIVE_STATES = setOf("queued", "running")
+        private val SDP_MEDIA_AV_REGEX = Regex("(?m)^m=(audio|video)\\s")
+        private val SDP_MEDIA_APP_REGEX = Regex("(?m)^m=application\\s")
+    }
 
     private fun reportSdpCases(commandId: String, emit: (Line) -> Unit) {
         val events = telemetry.snapshot().filter { event ->

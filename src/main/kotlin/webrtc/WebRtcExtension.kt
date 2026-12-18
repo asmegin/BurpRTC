@@ -45,7 +45,12 @@ class WebRtcExtension : BurpExtension {
         val dcResults = webrtc.datachannel.DcResultStore(telemetry, { data.getString("webrtc.dcsuite.runs.v1") }, { data.setString("webrtc.dcsuite.runs.v1", it) },
             { outcomeStore }, { configStore.config.assessment.engagementId })
         val dcRunner = webrtc.datachannel.DcSuiteRunner(configStore, activeTests, telemetry, dcResults, browserRunner)
-        val issues = webrtc.burp.IssueReporter({ api.siteMap().add(webrtc.burp.IssueReporter.toAuditIssue(it)) }, configStore, telemetry).also { it.attach() }
+        val issues = webrtc.burp.IssueReporter(
+            sink = { api.siteMap().add(webrtc.burp.IssueReporter.toAuditIssue(it)) },
+            config = configStore,
+            telemetry = telemetry,
+            logOutput = { api.logging().logToOutput(it) }
+        ).also { it.attach() }
         runCatching { api.intruder().registerPayloadGeneratorProvider(webrtc.burp.CanaryPayloadGeneratorProvider(canaries)) }
             .onFailure { api.logging().logToError("[canary] Intruder payload generator unavailable: ${it.message}") }
 
@@ -54,11 +59,15 @@ class WebRtcExtension : BurpExtension {
         val sessions = webrtc.authz.SessionCatalog(configStore, scope)
         val links = webrtc.authz.LinkCatalogs(configStore, scope)
         val linkTester = webrtc.authz.LinkTester(api, configStore, scope)
+        val originalHeaders = webrtc.burp.OriginalHeaderCache()
         capture.sessions = sessions
         capture.canaries = canaries
         api.websockets().registerWebSocketCreatedHandler(capture)
         api.http().registerHttpHandler(InjectorHandler(api, configStore, scope, bridge::ready, requests = requests, capture = capture, sessions = sessions,
-            links = links, canaries = canaries))
+            links = links, onOriginalHeaders = originalHeaders::record))
+        val passiveCheck = webrtc.burp.WebRtcPassiveScanCheck(configStore, scope, canaries, telemetry, originalHeaders)
+        runCatching { api.scanner().registerPassiveScanCheck(passiveCheck, burp.api.montoya.scanner.scancheck.ScanCheckType.PER_REQUEST) }
+            .onFailure { api.logging().logToOutput("[passive] PassiveScanCheck unavailable (${it.message}); HTTP passive scanner integration disabled") }
 
         val suiteTab = SuiteTab(api, configStore, telemetry, runner, activeTests, tlsRunner, assessments, requests, sessions,
             links, linkTester, canaries, issues, { collaborator.available() }, dcRunner, browserRunner, dcResults,
@@ -69,7 +78,7 @@ class WebRtcExtension : BurpExtension {
         bridge.start()
         api.userInterface().registerSuiteTab("BurpRTC", suiteTab)
 
-        // Poll Collaborator only while out-of-band canaries exist.
+        // Poll Collaborator only while out-of-band canaries exist (60 s preferred interval).
         val poller = Executors.newSingleThreadScheduledExecutor { Thread(it, "webrtc-collaborator-poll").apply { isDaemon = true } }
         poller.scheduleWithFixedDelay({
             try {
@@ -77,7 +86,7 @@ class WebRtcExtension : BurpExtension {
             } catch (t: Throwable) {
                 UiKit.logError(t)
             }
-        }, 15, 15, TimeUnit.SECONDS)
+        }, 60, 60, TimeUnit.SECONDS)
 
         api.extension().registerUnloadingHandler {
             // Each step is isolated so one failure cannot leave the bridge port bound or a browser running.

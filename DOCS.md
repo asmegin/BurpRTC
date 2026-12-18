@@ -1,4 +1,4 @@
-# BurpRTC — full reference
+# BurpRTC, WebRTC Security Analyzer — full reference
 
 > This is the complete reference. For a short overview and build/load
 > instructions, see [README.md](README.md).
@@ -13,8 +13,8 @@ configuration (Module 0), persisted in the Burp project file.
 
 ## Current status
 
-**Version 1.3.4.** `build/libs/burprtc-all.jar` bundles browser agent
-**1.3.4** and the optional SSLyze adapter. STUN/TURN tests, HTTP/WebSocket
+**Version 1.3.5.** `build/libs/burprtc-all.jar` bundles browser agent
+**1.3.5** and the optional SSLyze adapter. STUN/TURN tests, HTTP/WebSocket
 scenarios, the default TLS engine and the DataChannel runner run on the JVM
 inside Burp; Python is needed only if you choose the SSLyze engine.
 The default tests use simulated pages and a simulated bridge. Live browser and
@@ -1468,7 +1468,7 @@ node --test agent/webrtc-agent.test.cjs agent/active-tests.test.cjs
 ## Load in Burp
 
 1. Extensions → Installed → Add → Extension type **Java** → select the jar.
-2. Output shows `BurpRTC v1.3.4 loaded` and a **BurpRTC** suite tab appears.
+2. Output shows `BurpRTC, WebRTC Security Analyzer v1.3.5 loaded` and a **BurpRTC** suite tab appears.
 
 ## Use
 
