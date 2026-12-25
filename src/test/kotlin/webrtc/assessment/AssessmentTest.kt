@@ -7,7 +7,7 @@ import kotlin.test.*
 
 class AssessmentTest {
     @Test fun `registry has one stable ID per requirement`() {
-        assertEquals(83, TestRegistry.definitions.size)
+        assertEquals(84, TestRegistry.definitions.size)
         assertEquals(TestRegistry.definitions.size, TestRegistry.byId.size)
         assertTrue(TestRegistry.definitions.all { it.contract.isNotBlank() && it.title.isNotBlank() })
     }

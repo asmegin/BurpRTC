@@ -41,9 +41,8 @@ class ScanSelectionPanel(private val store: ConfigStore) : JPanel(BorderLayout()
         store.onChange { SwingUtilities.invokeLater { model.fireTableDataChanged(); updateCount() } }
     }
     private fun save(plan: ScanPlan) {
-        val current = store.config
-        store.save(current.copy(scanPlan = plan, sdpMutation = if (!plan.includes(ScanModule.MUTATION))
-            current.sdpMutation.copy(enabled = false) else current.sdpMutation))
+        store.update { it.copy(scanPlan = plan, sdpMutation = if (!plan.includes(ScanModule.MUTATION))
+            it.sdpMutation.copy(enabled = false) else it.sdpMutation) }
         model.fireTableDataChanged()
         updateCount()
     }

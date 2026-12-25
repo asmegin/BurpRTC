@@ -65,7 +65,7 @@ internal fun serverSettings(config: ConfigStore): JPanel {
         protocol.endpoints.forEach {
             require(ProtocolTarget.parse(it).scheme in setOf("stun", "stuns", "turn", "turns")) { "Use STUN or TURN listener URIs" }
         }
-        config.save(cfg.copy(protocolScan = protocol))
+        config.update { it.copy(protocolScan = protocol) }
     }
 }
 
@@ -81,7 +81,7 @@ internal fun scenarioSettings(store: ConfigStore): JPanel {
         require(scenarios.text.length <= 2_000_000 && webrtc.bridge.boundedJson(scenarios.text)) { "Check JSON size, brackets and nesting" }
         val assessment = cfg.assessment.copy(scenarios = json.decodeFromString<List<Scenario>>(scenarios.text))
         assessment.validate()
-        store.save(cfg.copy(assessment = assessment))
+        store.update { it.copy(assessment = assessment) }
     }
 }
 
@@ -112,6 +112,6 @@ internal fun browserSettings(store: ConfigStore): JPanel {
         val browser = cfg.browserRunner.copy(browserPath = browserPath.text.trim(), proxy = proxy.text.trim(),
             headless = headless.isSelected, keepProfiles = keepProfiles.isSelected)
         browser.validate()
-        store.save(cfg.copy(browserRunner = browser))
+        store.update { it.copy(browserRunner = browser) }
     }
 }

@@ -168,3 +168,14 @@ test('a stalled bridge times out and passes through the original SDP', async () 
   await operation;
   assert.equal(h.nativeCalls[0][1], desc);
 });
+
+test('application subclasses keep their prototype and constructors still require new', () => {
+  const h = harness();
+  const peer = h.context.RTCPeerConnection;
+  class AppPeer extends peer { hello() { return 'app'; } }
+  const instance = new AppPeer({});
+  assert.equal(instance.hello(), 'app');
+  assert.ok(instance instanceof AppPeer && instance instanceof peer);
+  assert.throws(() => peer({}));
+  assert.equal(h.events.filter(e => e.type === 'pc-new').length, 1);
+});

@@ -5,7 +5,6 @@ import kotlinx.serialization.json.Json
 import webrtc.assessment.*
 import webrtc.config.ConfigStore
 import java.awt.BorderLayout
-import java.io.File
 import javax.swing.*
 import javax.swing.table.AbstractTableModel
 
@@ -31,6 +30,7 @@ internal class AssessmentPanel(private val config: ConfigStore, private val cont
                     d.id in TestRegistry.passiveTests -> "Captured telemetry"
                     d.id in setOf("TRN-04", "TRN-05") -> "Built in: TURN account; second allocation as peer, or your UDP echo peer"
                     d.id == "TRN-01" -> "Built in: observed / entered STUN or TURN listener"
+                    d.id == "TRN-10" -> "Built in: TURN account; permission requests only, no data sent"
                     d.id in TestRegistry.protocolTests -> "Built in: TURN listener and account"
                     else -> "Saved HTTP / WebSocket scenario (sent through Burp)"
                 }
@@ -88,9 +88,8 @@ internal class AssessmentPanel(private val config: ConfigStore, private val cont
         }, "webrtc-security-checks").apply { isDaemon = true; start() }
     }
     private fun export() {
-        val chooser = JFileChooser().apply { selectedFile = File("rtc-results.json") }
-        if (chooser.showSaveDialog(UiKit.parentWindow(this)) == JFileChooser.APPROVE_OPTION)
-            runCatching { chooser.selectedFile.writeText(controller.store.exportJson(), Charsets.UTF_8); status.text = "Exported results with full evidence and credentials" }.onFailure { status.text = it.message }
+        val file = UiKit.chooseSaveFile(this, "Export results", "rtc-results.json") ?: return
+        runCatching { file.writeText(controller.store.exportJson(), Charsets.UTF_8); status.text = "Exported results with full evidence and credentials" }.onFailure { status.text = it.message }
     }
     private fun import() {
         val chooser = JFileChooser()

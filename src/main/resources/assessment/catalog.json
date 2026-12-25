@@ -231,6 +231,13 @@
     "contract": "Import supplied config and deployment context to review auth mode, REST secret handling, peer deny/allow precedence, IPv6 restrictions, multicast/loopback, relay exposure, quotas, TLS, admin listeners and database access. Correlate settings with observed behavior and mark inaccessible configuration unknown. Use the [upstream configuration reference](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf) for the actual deployed version; do not prescribe one release's defaults to all."
   },
   {
+    "id": "TRN-10",
+    "priority": "P1",
+    "modes": "Runner",
+    "title": "Relay peer restrictions for internal addresses",
+    "contract": "With a valid allocation, request CreatePermission for loopback, unspecified, private, carrier-grade NAT and metadata peers after a control permission for the listener's own address. Send no data. An accepted permission shows a missing peer restriction, not reachability; confirm impact with TRN-04 and a controlled peer."
+  },
+  {
     "id": "ICE-01",
     "priority": "P1",
     "modes": "Browser + Paired",

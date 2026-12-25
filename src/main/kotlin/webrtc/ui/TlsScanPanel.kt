@@ -116,7 +116,7 @@ internal class TlsScanPanel(
         val tls = cfg.tlsScan.copy(endpoint = endpoint.editor.item?.toString().orEmpty().trim())
         tls.validate()
         if (tls.endpoint.isNotEmpty()) TlsTarget.parse(tls.endpoint)
-        store.save(cfg.copy(tlsScan = tls))
+        store.update { it.copy(tlsScan = tls) }
         return tls
     }
     private fun updateScope() {
@@ -185,7 +185,7 @@ internal class TlsSettings(private val store: ConfigStore) : JPanel(BorderLayout
                 timeoutSeconds = timeout.value as Int, vulnerabilityChecks = vulnerabilities.isSelected,
                 engine = if (engine.selectedIndex == 1) "sslyze" else "builtin")
             tls.validate()
-            store.save(cfg.copy(tlsScan = tls))
+            store.update { it.copy(tlsScan = tls) }
         })
     }
 }

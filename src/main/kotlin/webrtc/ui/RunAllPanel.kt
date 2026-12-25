@@ -40,7 +40,7 @@ class RunAllPanel(
                 !cfg.injectionEnabled -> "Agent off. Enable it for active checks."
                 cfg.hostAllowList.isEmpty() -> "Add an allowed host to start capture."
                 !bridgeReady() -> "Bridge unavailable. Check the port in Settings → General."
-                pages == 0 -> "No live pages. Check Burp Target scope and reload the app."
+                pages == 0 -> "No live pages. Check Burp Target scope, reload the app, and allow local network access if the browser asks."
                 else -> "Live pages: $pages. Review the selected checks before starting."
             }
             guide.isVisible = cfg.preset == "banking"

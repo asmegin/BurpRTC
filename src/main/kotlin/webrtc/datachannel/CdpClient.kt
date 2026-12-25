@@ -76,7 +76,8 @@ class CdpClient private constructor() : AutoCloseable {
         pending.values.forEach { it.completeExceptionally(IllegalStateException("DevTools connection closed")) }
         pending.clear()
         events.shutdownNow()
-        if (::httpClient.isInitialized) runCatching { httpClient.close() }
+        // close() waits for every exchange, and this can run on the socket thread or during unload.
+        if (::httpClient.isInitialized) runCatching { httpClient.shutdownNow() }
     }
 
     fun onEvent(listener: (method: String, sessionId: String?, params: JsonObject) -> Unit) { listeners += listener }

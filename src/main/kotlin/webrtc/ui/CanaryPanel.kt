@@ -93,11 +93,14 @@ class CanaryPanel(
 
     private fun generate() {
         val type = if (purpose.selectedIndex == 1) "callback" else "xss"
-        runCatching { registry.create(context.text, type) }.onSuccess { canary ->
+        val place = context.text
+        status.text = "Generating…"
+        // The first canary connects to Burp Collaborator, which must not block the interface.
+        UiKit.inBackground("canary-create", { registry.create(place, type) }) { result -> result.onSuccess { canary ->
             payloads.clear(); registry.payloads(canary).forEach(payloads::addElement); payloadList.selectedIndex = 0
             status.text = "Canary ${canary.id} created" + if (canary.collaborator.isBlank()) " (agent-only detection; Collaborator unavailable)" else " with Collaborator ${canary.collaborator}"
             refresh()
-        }.onFailure { status.text = it.message }
+        }.onFailure { status.text = it.message } }
     }
 
     private fun sendViaChannel() {
@@ -113,7 +116,8 @@ class CanaryPanel(
     private fun refresh() {
         val selected = table.selectedRow.takeIf { it >= 0 }?.let { rows.getOrNull(table.convertRowIndexToModel(it))?.id }
         val currentRows = registry.all()
-        val snap = telemetry.snapshot()
+        // Runs every second: search only canary events, not the whole evidence archive.
+        val snap = telemetry.snapshot().filter { it.type in CanaryRegistry.EVENT_TYPES }
         rows = currentRows
         statusMap = currentRows.associate { it.id to registry.status(it, snap) }
         model.fireTableDataChanged()

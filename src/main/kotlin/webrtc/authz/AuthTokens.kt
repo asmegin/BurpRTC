@@ -136,3 +136,6 @@ object AuthTokens {
         return out
     }
 }
+
+/** A copy backed by Burp's temporary file, so catalogs do not keep handler messages in memory for the life of the project. */
+internal fun HttpRequest.retained(): HttpRequest = runCatching { copyToTempFile() ?: this }.getOrDefault(this)

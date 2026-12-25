@@ -41,6 +41,7 @@ class TelemetryPanel(
             top.add(UiKit.primary(JButton("Capture live stats").apply { addActionListener { captureStats(active) } }))
         }
         top.add(UiKit.more("More", "Import webrtc-internals dump…" to { importDump() },
+            "Export shown events (JSON Lines)…" to { exportEvents() },
             "Clear captured events" to { model.clearAll(); detail.text = "" }))
         top.add(count)
         fun updateCount() { count.text = "${table.rowCount} / ${model.rowCount} events" }
@@ -73,7 +74,7 @@ class TelemetryPanel(
 
     /** T1 — queue a fresh getStats() snapshot for the most recently seen live page. */
     private fun captureStats(active: ActiveTestController) {
-        val agent = active.agents().lastOrNull()
+        val agent = active.agents().maxByOrNull { it.seen }
         if (agent == null) {
             JOptionPane.showMessageDialog(UiKit.parentWindow(this), "No live browser page is reporting. Browse the app through Burp and join a call first.", "Capture stats", JOptionPane.INFORMATION_MESSAGE)
             return
@@ -83,6 +84,17 @@ class TelemetryPanel(
             detail.text = "Queued getStats capture ${id.take(8)} for ${agent.frame}; results arrive as stats-snapshot / dtls-cert events."
         } catch (e: Exception) {
             JOptionPane.showMessageDialog(UiKit.parentWindow(this), e.message, "Capture stats", JOptionPane.ERROR_MESSAGE)
+        }
+    }
+
+    /** One JSON object per line, for jq, a SIEM or a diff between two test runs. */
+    private fun exportEvents() {
+        val events = (0 until table.rowCount).mapNotNull { model.eventAt(table.convertRowIndexToModel(it)) }
+        if (events.isEmpty()) { count.text = "No events to export"; return }
+        val file = UiKit.chooseSaveFile(this, "Export captured events (credentials included)", "burprtc-events.jsonl") ?: return
+        UiKit.inBackground("event-export", { writeEvents(events, file) }) { result ->
+            result.onSuccess { count.text = "Exported ${events.size} events to ${file.name}" }
+                .onFailure { JOptionPane.showMessageDialog(UiKit.parentWindow(this), it.message, "Could not export events", JOptionPane.ERROR_MESSAGE) }
         }
     }
 
@@ -145,5 +157,15 @@ class TelemetryPanel(
                 }
             }
         }, "webrtc-internals-import").apply { isDaemon = true; start() }
+    }
+}
+
+internal fun writeEvents(events: List<TelemetryEvent>, file: java.io.File) = file.bufferedWriter(Charsets.UTF_8).use { out ->
+    events.forEach { event ->
+        val data = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(event.raw) }.getOrElse { kotlinx.serialization.json.JsonPrimitive(event.raw) }
+        out.appendLine(buildJsonObject {
+            put("seq", event.seq); put("time", event.time); put("type", event.type); put("frame", event.frame)
+            put("peer", event.pcId); put("summary", event.summary); put("data", data)
+        }.toString())
     }
 }

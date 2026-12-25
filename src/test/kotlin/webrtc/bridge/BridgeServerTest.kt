@@ -105,6 +105,9 @@ class BridgeServerTest {
         f.token = f.config.bridgeSessions.issue(frame)
         assertTrue(request(f).startsWith("HTTP/1.1 200"))
     }
+    @Test fun `the port is free again as soon as the bridge stops`() = fixture { f ->
+        repeat(300) { n -> f.bridge.restart(); assertTrue(f.bridge.ready(f.config.config), "restart $n: $errors") }
+    }
     @Test fun `authorized chunked UTF8 batches and preflight work`() = fixture { f ->
         val batch = "[${event("installed")},${event("ice")}]"
         val wire = "POST /collect?session=${f.token} HTTP/1.1\r\nHost: 127.0.0.1:${f.port}\r\nOrigin: https://example.test\r\nTransfer-Encoding: chunked\r\n\r\n" +

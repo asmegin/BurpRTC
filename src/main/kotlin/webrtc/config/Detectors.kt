@@ -140,8 +140,11 @@ object Detectors {
         val ip = IpAddresses.literal(value) ?: return false
         if (ip.isAnyLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isSiteLocalAddress) return false
         val bytes = ip.address
-        if (bytes.size == 16 && (bytes[0].toInt() and 0xfe) == 0xfc) return false
-        return true
+        if (ip.isMulticastAddress) return false
+        if (bytes.size == 16) return (bytes[0].toInt() and 0xfe) != 0xfc
+        val first = bytes[0].toInt() and 0xff; val second = bytes[1].toInt() and 0xff
+        // "This network", carrier-grade NAT (RFC 6598) and reserved / broadcast space are not public.
+        return first != 0 && !(first == 100 && second in 64..127) && first < 240
     }
 
     fun isIpv6(value: String): Boolean = IpAddresses.literal(value)?.address?.size == 16

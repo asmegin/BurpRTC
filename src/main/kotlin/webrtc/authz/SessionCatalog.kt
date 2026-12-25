@@ -89,7 +89,7 @@ class SessionCatalog(private val config: ConfigStore, private val scope: ScopeGa
         val reads = previous?.requests.orEmpty().toMutableList()
         if (eligibleRead(req, contentType, status)) {
             reads.removeAll { it.url() == req.url() && it.method() == req.method() }
-            reads.add(0, req)
+            reads.add(0, req.retained())
         }
         val rooms = previous?.roomUrls.orEmpty().toMutableList()
         val query = AuthTokens.pairs(req.path().substringAfter('?', "")).toMap()
@@ -109,7 +109,7 @@ class SessionCatalog(private val config: ConfigStore, private val scope: ScopeGa
         val label = previous?.label ?: "Session $id"
         entries[bundle] = CapturedSession(id, label, origin, identity.copy(name = label, role = previous?.identity?.role.orEmpty()), Instant.now(),
             (previous?.observations ?: 0) + 1, source, reads.take(5), rooms.distinct().takeLast(5), previous?.xmpp.orEmpty(), previous?.observedTokens.orEmpty())
-        while (entries.size > 100) { selected.remove(entries.values.first().id); entries.remove(entries.keys.first()) }
+        trim()
         changed()
         return id
     }
@@ -134,10 +134,18 @@ class SessionCatalog(private val config: ConfigStore, private val scope: ScopeGa
         val tokens = JWT_REGEX.findAll(payload + "\n" + decoded).map { it.value }.filter { AuthTokens.jwtClaims(it) != null }.toList()
         entry.setValue(entry.value.copy(lastSeen = Instant.now(), xmpp = (entry.value.xmpp + payload).distinct().takeLast(8),
             observedTokens = (entry.value.observedTokens + tokens).distinct().takeLast(8)))
-        while (entries.size > 100) { selected.remove(entries.values.first().id); entries.remove(entries.keys.first()) }
+        trim()
         changed()
     }
+    /** Drops the least recently seen session; sessions the tester ticked are kept while others remain. */
+    private fun trim() {
+        while (entries.size > MAX_SESSIONS) {
+            val oldest = entries.entries.filter { it.value.id !in selected }.minByOrNull { it.value.lastSeen } ?: entries.entries.first()
+            selected.remove(oldest.value.id); entries.remove(oldest.key)
+        }
+    }
     companion object {
+        private const val MAX_SESSIONS = 100
         private val ROOM_NAME_REGEX = Regex("[A-Za-z0-9_.~-]+")
         private val EXCLUDED_READ_PATH_REGEX = Regex("(?i)(logout|signout|delete|remove|revoke|unsubscribe|http-bind|xmpp-websocket)")
         private val XMPP_STANZA_REGEX = Regex("<(?:[\\w-]+:)?(?:auth|open|presence|body)\\b")

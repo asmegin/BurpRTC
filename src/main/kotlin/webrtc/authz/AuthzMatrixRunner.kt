@@ -59,7 +59,7 @@ class AuthzMatrixRunner(
         // Identity replays are held until the credential-free control returns, so a
         // resource that answers without credentials is labelled public, not a violation.
         val pending = mutableListOf<AuthzResult>()
-        val emit: (AuthzResult) -> Unit = { result -> if (result.variant.startsWith("identity:") || result.variant.startsWith("sub:")) pending += result else { flushPending(pending, null, onResult); onResult(result) } }
+        val emit: (AuthzResult) -> Unit = { result -> if (result.variant.startsWith("identity:") || result.variant.startsWith("sub:")) pending += result else onResult(result) }
         try { runMatrix(baseReq, identities, owner, shouldContinue, substituteIds, ownerProfile, emit) { publicBody -> flushPending(pending, publicBody, onResult) } }
         finally { flushPending(pending, null, onResult) }
     }
@@ -232,8 +232,7 @@ class AuthzMatrixRunner(
     ): HttpRequest? {
         val originalPath = req.path()
         val originalBody = req.bodyToString()
-        var newPath = originalPath
-        var newBody = originalBody
+        val swaps = LinkedHashMap<String, String>()
         for (key in keys) {
             val tgt = target.identifiers[key] ?: continue
             if (tgt.isBlank()) continue
@@ -241,10 +240,11 @@ class AuthzMatrixRunner(
                 if (src.name == target.name) continue
                 val sv = src.identifiers[key] ?: continue
                 if (sv.isBlank() || sv == tgt) continue
-                if (newPath.contains(sv)) newPath = newPath.replace(sv, tgt)
-                if (newBody.contains(sv)) newBody = newBody.replace(sv, tgt)
+                swaps.putIfAbsent(sv, tgt)
             }
         }
+        val newPath = replaceIdentifiers(originalPath, swaps)
+        val newBody = replaceIdentifiers(originalBody, swaps)
         if (newPath == originalPath && newBody == originalBody) return null
         var r = req
         if (newPath != originalPath) r = r.withPath(newPath)
@@ -258,6 +258,12 @@ class AuthzMatrixRunner(
     }
 
     companion object {
+        /** Replaces whole identifier values in one pass: "50" never matches inside "1500", and replacements are never replaced again. */
+        internal fun replaceIdentifiers(text: String, swaps: Map<String, String>): String {
+            if (swaps.isEmpty() || text.isEmpty()) return text
+            val pattern = swaps.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+            return Regex("(?<![A-Za-z0-9])(?:$pattern)(?![A-Za-z0-9])").replace(text) { swaps.getValue(it.value) }
+        }
         private val SIGNALING_WS_PATH_REGEX = Regex("(?i)(?:^|/)(?:http-bind|xmpp-websocket)(?:[/?]|$)")
     }
 }

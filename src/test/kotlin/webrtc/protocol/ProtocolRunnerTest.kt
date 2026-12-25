@@ -89,6 +89,69 @@ class ProtocolRunnerTest {
         }
     }
 
+    /** Minimal TURN server: long-term credentials (optional), Allocate, Refresh and CreatePermission. */
+    private fun turnServer(enforceAuth: Boolean = true, dropFirst: Boolean = false, permit: (String) -> Boolean = { true }): DatagramSocket {
+        val socket = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        fun md5(text: String) = java.security.MessageDigest.getInstance("MD5").digest(text.toByteArray())
+        Thread {
+            var dropped = !dropFirst
+            runCatching {
+                while (true) {
+                    val packet = DatagramPacket(ByteArray(2048), 2048); socket.receive(packet)
+                    if (!dropped) { dropped = true; continue }
+                    val data = packet.data.copyOf(packet.length)
+                    val plain = Stun.decode(data)
+                    fun reply(type: Int, attrs: List<Pair<Int, ByteArray>>, key: ByteArray? = null) =
+                        Stun.encode(type, plain.transaction, attrs, key).let { socket.send(DatagramPacket(it, it.size, packet.socketAddress)) }
+                    fun refuse(code: Int) = reply(plain.type or 0x110, listOf(Stun.ERROR to byteArrayOf(0, 0, (code / 100).toByte(), (code % 100).toByte()),
+                        Stun.REALM to "r".toByteArray(), Stun.NONCE to "n".toByteArray()))
+                    // An unrelated datagram first: clients must match transactions instead of failing.
+                    Stun.encode(Stun.DATA, ByteArray(12), emptyList()).let { socket.send(DatagramPacket(it, it.size, packet.socketAddress)) }
+                    val key = md5("alice:r:secret")
+                    val valid = Stun.decode(data, null, key).integrity == true && String(plain.first(Stun.USERNAME)) == "alice"
+                    if (enforceAuth && !valid) { refuse(401); continue }
+                    val signing = key.takeIf { valid }
+                    when (plain.type) {
+                        Stun.ALLOCATE -> reply(0x103, listOf(Stun.RELAYED to Stun.xorAddress(InetAddress.getByName("127.0.0.1"), 50000, plain.transaction)), signing)
+                        Stun.REFRESH -> reply(0x104, listOf(Stun.LIFETIME to plain.first(Stun.LIFETIME)), signing)
+                        Stun.PERMISSION -> if (permit(Stun.decodeAddress(plain.first(Stun.PEER), plain.transaction).first.hostAddress)) reply(0x108, emptyList(), signing) else refuse(403)
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        return socket
+    }
+
+    private fun runTurn(test: String, server: DatagramSocket) = server.use {
+        ProtocolRunner(config, NetworkAuthorization(config) { true }, outcomes).use { runner ->
+            runner.run(test, ProtocolTarget.parse("turn:127.0.0.1:${server.localPort}"), username = "alice", password = "secret")
+        }.also { it.validate() }
+    }
+
+    @Test fun `UDP requests are retransmitted and enforced TURN authentication is demonstrated`() {
+        val result = runTurn("TRN-02", turnServer(dropFirst = true))
+        assertEquals("completed", result.execution, result.limitations.joinToString())
+        assertEquals("passed" to "demonstrated-rejection", result.control to result.security)
+    }
+
+    @Test fun `allocation without valid credentials is a policy violation and becomes a Burp issue`() {
+        val sent = mutableListOf<webrtc.burp.IssueReporter.Spec>()
+        webrtc.burp.IssueReporter({ sent += it }, config, telemetry).attach()
+        val result = runTurn("TRN-02", turnServer(enforceAuth = false))
+        assertEquals("policy-violation" to "high", result.security to result.severity)
+        assertEquals("WebRTC security check failed: TRN-02", sent.single().name)
+    }
+
+    @Test fun `relay peer check reports permitted internal addresses without sending data`() {
+        val sent = mutableListOf<webrtc.burp.IssueReporter.Spec>()
+        webrtc.burp.IssueReporter({ sent += it }, config, telemetry).attach()
+        val open = runTurn("TRN-10", turnServer { it == "127.0.0.1" || it == "169.254.169.254" })
+        assertEquals("completed", open.execution, open.limitations.joinToString())
+        assertEquals("inconclusive" to "medium", open.security to open.severity)
+        assertContains(sent.single().detail, "169.254.169.254"); assertFalse(sent.single().detail.contains("10.0.0.1"))
+        assertTrue(open.evidence.none { e -> (e.input["hex"] as? JsonPrimitive)?.content.orEmpty().startsWith("0016") })
+    }
+
     @Test fun `TURN tests require a TURN listener and stop cancels before sending`() {
         ProtocolRunner(config, NetworkAuthorization(config) { true }, outcomes).use { runner ->
             assertEquals("error", runner.run("TRN-02", ProtocolTarget.parse("stun:127.0.0.1:3478")).execution)
