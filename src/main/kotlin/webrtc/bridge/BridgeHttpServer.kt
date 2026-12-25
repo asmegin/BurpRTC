@@ -30,13 +30,14 @@ internal class BridgeHttpServer(
         4, 4, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(32),
         { task -> Thread(task, "webrtc-bridge-worker").apply { isDaemon = true } }
     )
+    private var acceptor: Thread? = null
     val listening: Boolean get() = !closed && listener.isBound && !listener.isClosed
 
     init {
         try {
             listener.reuseAddress = true
             listener.bind(address)
-            Thread({ acceptLoop() }, "webrtc-bridge-listener").apply { isDaemon = true }.start()
+            acceptor = Thread({ acceptLoop() }, "webrtc-bridge-listener").apply { isDaemon = true; start() }
         } catch (e: Exception) {
             close()
             throw e
@@ -77,6 +78,12 @@ internal class BridgeHttpServer(
             clients.forEach { runCatching { it.close() } }
             clients.clear()
             workers.shutdownNow()
+        }
+        // The kernel keeps the port bound until the blocked accept() returns, so an immediate
+        // restart on the same port could fail. Wait outside the lock, which the loop also takes.
+        val thread = acceptor
+        if (thread != null && thread !== Thread.currentThread()) {
+            try { thread.join(2_000) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         }
     }
 

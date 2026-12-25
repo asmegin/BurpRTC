@@ -146,7 +146,7 @@ class DataChannelFuzzPanel(
                     status.text = "Automatic run disarmed; stop requested for any current test"
                 } })
                 add(saveSettings(this@DataChannelFuzzPanel, status) {
-                    val cfg = settings(); cfg.validate(); store.save(store.config.copy(dataChannelFuzz = cfg))
+                    val cfg = settings(); cfg.validate(); store.update { it.copy(dataChannelFuzz = cfg) }
                 })
                 add(UiKit.quiet(JButton("Refresh channels").apply { addActionListener { refresh() } }))
             }, BorderLayout.SOUTH)
@@ -156,7 +156,7 @@ class DataChannelFuzzPanel(
                 if (nextOpen.isSelected) {
                     val cfg = settings()
                     cfg.validate()
-                    store.save(store.config.copy(dataChannelFuzz = cfg))
+                    store.update { it.copy(dataChannelFuzz = cfg) }
                     controller.armNextOpenFuzz(cfg)
                     status.text = "Armed for the next open channel on an in-scope page"
                 } else {
@@ -204,7 +204,7 @@ class DataChannelFuzzPanel(
             val selected = target.selectedItem as? Target ?: error("Refresh and select an open DataChannel")
             val cfg = settings()
             cfg.validate()
-            store.save(store.config.copy(dataChannelFuzz = cfg))
+            store.update { it.copy(dataChannelFuzz = cfg) }
             val id = controller.queueFuzz(selected.agent, selected.channel, cfg)
             currentJob = id
             status.text = "Queued ${id.take(8)}; waiting for browser poll"
@@ -253,7 +253,7 @@ class SdpFuzzPanel(
                 } })
                 add(saveSettings(this@SdpFuzzPanel, status) {
                     val cfg = SdpFuzzConfig(descriptionType.selectedItem as String, maxCases.value as Int)
-                    cfg.validate(); store.save(store.config.copy(sdpFuzz = cfg))
+                    cfg.validate(); store.update { it.copy(sdpFuzz = cfg) }
                 })
             }, BorderLayout.SOUTH)
         }
@@ -279,7 +279,7 @@ class SdpFuzzPanel(
             val selected = target.selectedItem as? ActiveTestController.Agent ?: error("Refresh and select a live browser page")
             val cfg = SdpFuzzConfig(descriptionType.selectedItem as String, maxCases.value as Int)
             cfg.validate()
-            store.save(store.config.copy(sdpFuzz = cfg))
+            store.update { it.copy(sdpFuzz = cfg) }
             val id = controller.queueSdpFuzz(selected.id, cfg)
             currentJob = id
             status.text = "Queued ${id.take(8)}; waiting for browser poll"
@@ -345,7 +345,7 @@ class IceProbePanel(
                 add(JButton("Stop").apply { addActionListener {
                     status.text = if (controller.cancelJob(currentJob.orEmpty())) "Stop requested" else "No active test from this panel"
                 } })
-                add(saveSettings(this@IceProbePanel, status) { val cfg = settings(); cfg.validate(); store.save(store.config.copy(iceProbe = cfg)) })
+                add(saveSettings(this@IceProbePanel, status) { val cfg = settings(); cfg.validate(); store.update { it.copy(iceProbe = cfg) } })
                 add(JButton("Show scope URL").apply { addActionListener {
                     runCatching { url.text.trim().takeIf { it.isNotEmpty() }?.let { IceEndpoint.parse(it).scopeUrl } ?: "No server: host candidates only" }
                         .onSuccess { JOptionPane.showMessageDialog(UiKit.parentWindow(this@IceProbePanel), it, "ICE endpoint scope", JOptionPane.INFORMATION_MESSAGE) }
@@ -377,7 +377,7 @@ class IceProbePanel(
             val selected = target.selectedItem as? ActiveTestController.Agent ?: error("Refresh and select a live browser page")
             val cfg = settings()
             cfg.validate()
-            store.save(store.config.copy(iceProbe = cfg))
+            store.update { it.copy(iceProbe = cfg) }
             val id = controller.queueIce(selected.id, cfg)
             currentJob = id
             status.text = "Queued ${id.take(8)}; waiting for browser poll"
@@ -429,7 +429,7 @@ class SignalingFloodPanel(
                 } })
                 add(saveSettings(this@SignalingFloodPanel, status) {
                     val cfg = store.config.signalingFlood.copy(count = count.value as Int, intervalMs = interval.value as Int)
-                    cfg.copy(confirm = true).validate(); store.save(store.config.copy(signalingFlood = cfg))
+                    cfg.copy(confirm = true).validate(); store.update { it.copy(signalingFlood = cfg) }
                 })
             }, BorderLayout.SOUTH)
         }
@@ -455,7 +455,7 @@ class SignalingFloodPanel(
             val selected = target.selectedItem as? ActiveTestController.Agent ?: error("Refresh and select a live browser page")
             val cfg = SignalingFloodConfig(true, count.value as Int, interval.value as Int)
             cfg.validate()
-            store.save(store.config.copy(signalingFlood = cfg))
+            store.update { it.copy(signalingFlood = cfg) }
             val id = controller.queueSignalingFlood(selected.id, cfg)
             currentJob = id
             status.text = "Queued ${id.take(8)}; waiting for browser poll"

@@ -81,6 +81,8 @@ class DcSuiteRunner(
         } catch (_: TimeoutException) {
             // Re-check predicate on deadline.
         } catch (_: InterruptedException) {
+            // Callers loop until cancelled or a deadline; without this they would spin on the interrupt flag.
+            cancelled = true
             Thread.currentThread().interrupt()
         }
     }
@@ -115,7 +117,7 @@ class DcSuiteRunner(
                 "page-error" -> index.errors += agent to obj
             }
         }
-        while (index.receipts.size > 200000) index.receipts.removeAt(0)
+        (index.receipts.size - 200_000).let { excess -> if (excess > 0) index.receipts.subList(0, excess).clear() }
     }
 
     private fun eventsFor(commandId: String?, type: String) = commandId?.let { index.byCommand[it] }.orEmpty().filter { it.str("type") == type }

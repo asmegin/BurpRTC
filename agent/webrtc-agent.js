@@ -14,7 +14,7 @@
   var COLLECT = CFG.collect;
   var COMMAND = CFG.command;
   var FRAME = (function () { try { return location.href; } catch (e) { return "frame"; } })();
-  var AGENT_VERSION = "1.3.5";
+  var AGENT_VERSION = "1.4.0";
   var AGENT_ID = "agent-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
   var NativePeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection;
   var NativeWebSocket = typeof window.WebSocket === "function" ? window.WebSocket : null;
@@ -218,7 +218,9 @@
   function wrapWebSocket() {
     if (!NativeWebSocket) return;
     function Wrapped(url, protocols) {
-      var ws = arguments.length > 1 ? new NativeWebSocket(url, protocols) : new NativeWebSocket(url);
+      // new.target keeps application subclasses working; calling without new throws as it does natively.
+      if (!new.target) return NativeWebSocket.apply(this, arguments);
+      var ws = Reflect.construct(NativeWebSocket, Array.from(arguments), new.target);
       try { observeSocket(ws, String(url)); } catch (e) {}
       return ws;
     }
@@ -407,11 +409,16 @@
     if (!Native) return;
 
     function Wrapped(cfg, constraints) {
-      var pc = new Native(cfg, constraints);
+      if (!new.target) return Native.apply(this, arguments);
+      var pc = Reflect.construct(Native, Array.from(arguments), new.target);
       var pcId = "pc" + (++pcSeq);
       peerMeta.set(pc, { local: 0, remote: 0, restart: false });
       peersSeen.push({ pc: pc, pcId: pcId });
-      if (peersSeen.length > 32) peersSeen.shift();
+      if (peersSeen.length > 32) {
+        // Forget closed peers first: an app that opens many short-lived peers must not hide its live call.
+        var closed = peersSeen.findIndex(function (entry) { return entry.pc.connectionState === "closed" || entry.pc.signalingState === "closed"; });
+        peersSeen.splice(closed >= 0 ? closed : 0, 1);
+      }
       // Preserve the full ICE configuration, including TURN usernames/credentials:
       // the tester decides what to remove from screenshots and report evidence.
       recordIceServers(cfg);

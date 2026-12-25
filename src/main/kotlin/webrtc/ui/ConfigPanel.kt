@@ -285,13 +285,13 @@ internal class ConfigPanel(
             val bridge = bridgeDraft(previous)
             val error = BridgeEndpoint.error(bridge)
             if (error != null) warnings += "$error Keeping saved bridge settings."
-            val cfg = (if (error == null) bridge else previous).copy(
+            configStore.update { current -> (if (error == null) bridgeDraft(current) else current).copy(
                 preset = if (preset.selectedIndex == 1) "banking" else "generic",
                 injectionEnabled = injectionEnabled.isSelected, stripCsp = stripCsp.isSelected, burpIssues = burpIssues.isSelected,
                 hostAllowList = lines(hostAllowList.text).filterNot { '/' in it }.distinctBy { it.lowercase() },
                 agentJsPath = agentJsPath.text.trim(), identities = identities, identifierKeys = lines(identifierKeys.text)
-            )
-            configStore.save(cfg)
+            ) }
+            val cfg = configStore.config
             if (error == null && bridge != previous) onSaved()
             if ('/' in hostAllowList.text) warnings += "URLs are ignored. Confirm the hostnames or enter them directly."
             else if (cfg.injectionEnabled && cfg.hostAllowList.isEmpty()) warnings += "Add an allowed host to enable capture."

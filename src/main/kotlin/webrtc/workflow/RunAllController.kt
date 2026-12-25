@@ -242,7 +242,7 @@ class RunAllController(
             val hasRules = rules.removeFingerprint || rules.removeCandidates || rules.mediaDirection != "unchanged" || rules.effectiveRules().any { it.find.isNotEmpty() }
             val enabled = plan.includes(ScanModule.MUTATION) && hasRules && configReady
             val current = configStore.config
-            if (current.sdpMutation.enabled != enabled) configStore.save(current.copy(sdpMutation = current.sdpMutation.copy(enabled = enabled)))
+            if (current.sdpMutation.enabled != enabled) configStore.update { it.copy(sdpMutation = it.sdpMutation.copy(enabled = enabled)) }
             if (plan.includes(ScanModule.MUTATION)) {
                 emit(Line(Level.HEAD, "4. SDP rules"))
                 emit(Line(if (enabled) Level.INFO else Level.SKIP, if (enabled)
@@ -375,6 +375,9 @@ class RunAllController(
 
         reviewPrivacy(events, emit)
         reviewTls(events, emit)
+
+        webrtc.telemetry.TurnCredentialAudit.audit(ExternalInputs.detect(configStore.config, events).iceServers)
+            .forEach { emit(Line(if (it.review) Level.WARN else Level.INFO, it.text)) }
 
         val sdp = (byType["sdp-local"] ?: 0) + (byType["sdp-remote"] ?: 0)
         if (sdp > 0) emit(Line(Level.INFO, "Observed $sdp SDP offer/answer message(s)."))

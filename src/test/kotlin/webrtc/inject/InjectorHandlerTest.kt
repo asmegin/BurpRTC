@@ -25,6 +25,7 @@ class InjectorHandlerTest {
             when {
                 method.name == "isInScope" -> inScope
                 method.name == "getString" -> null
+                method.name == "decompress" -> bytes("<html><head></head><body>unpacked</body></html>")
                 method.returnType.isInterface -> stub(method.returnType)
                 else -> null
             }
@@ -40,6 +41,14 @@ class InjectorHandlerTest {
         }
     }
 
+    private var httpMethod = "GET"
+    private var status: Short = 200
+    private var requestHeaders = mapOf<String, String>()
+
+    private fun bytes(text: String): burp.api.montoya.core.ByteArray = proxy(burp.api.montoya.core.ByteArray::class.java) { method, _ ->
+        when (method) { "length" -> text.length; "toString" -> text; else -> error(method) }
+    }
+
     private var tool = burp.api.montoya.core.ToolType.PROXY
 
     private fun response(headers: List<HttpHeader>, body: String = html): HttpResponseReceived =
@@ -51,6 +60,8 @@ class InjectorHandlerTest {
                 "headers" -> headers
                 "headerValue" -> headers.firstOrNull { it.name().equals(args!![0] as String, true) }?.value()
                 "bodyToString" -> body
+                "statusCode" -> status
+                "body" -> bytes(body)
                 "withBody" -> response(headers, args!![0] as String)
                 "withAddedHeader" -> response(headers + header(args!![0] as String, args[1] as String), body)
                 "withRemovedHeaders" -> {
@@ -60,9 +71,11 @@ class InjectorHandlerTest {
                 }
                 "initiatingRequest" -> {
                     val type = HttpResponseReceived::class.java.getMethod("initiatingRequest").returnType
-                    Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, requestMethod, _ ->
+                    Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, requestMethod, requestArgs ->
                         when (requestMethod.name) {
                             "url" -> url
+                            "method" -> httpMethod
+                            "headerValue" -> requestHeaders[requestArgs!![0] as String]
                             "httpService" -> {
                                 val serviceType = requestMethod.returnType
                                 Proxy.newProxyInstance(serviceType.classLoader, arrayOf(serviceType)) { _, serviceMethod, _ ->
@@ -117,6 +130,39 @@ class InjectorHandlerTest {
         assertTrue(agent < out.indexOf("<script src=\"app.js\""))
         val plain = inject(emptyList(), body = "<html><head><title>x</title></head><body><script>a()</script></body></html>").bodyToString()
         assertTrue(plain.indexOf("__WRTC_CFG__") < plain.indexOf("</head>") && plain.indexOf("__WRTC_CFG__") > plain.indexOf("<title>"))
+    }
+
+    @Test fun `fragments, bodyless responses and unsupported encodings keep their body and policy`() {
+        val policy = listOf("Content-Security-Policy" to "script-src 'none'")
+        fun untouched(headers: List<Pair<String, String>> = policy) = inject(headers).let {
+            assertEquals(html, it.bodyToString()); assertEquals(listOf("script-src 'none'"), it.values("Content-Security-Policy"))
+        }
+        requestHeaders = mapOf("Sec-Fetch-Dest" to "empty"); untouched()
+        requestHeaders = mapOf("X-Requested-With" to "XMLHttpRequest"); untouched()
+        requestHeaders = emptyMap(); httpMethod = "HEAD"; untouched()
+        httpMethod = "GET"; status = 304; untouched()
+        status = 200; untouched(policy + ("Content-Encoding" to "zstd"))
+        requestHeaders = mapOf("Sec-Fetch-Dest" to "iframe")
+        assertContains(inject(policy).bodyToString(), "__WRTC_CFG__")
+    }
+
+    @Test fun `compressed pages are unpacked and injected pages are not cached`() {
+        val out = inject(listOf("Content-Encoding" to "gzip", "ETag" to "x", "Cache-Control" to "max-age=600"))
+        assertContains(out.bodyToString(), "unpacked"); assertContains(out.bodyToString(), "__WRTC_CFG__")
+        assertTrue(out.values("Content-Encoding").isEmpty() && out.values("ETag").isEmpty())
+        assertEquals(listOf("no-store"), out.values("Cache-Control"))
+    }
+
+    @Test fun `agent placement keeps the doctype first, skips comments and preserves the page charset`() {
+        assertEquals("<!doctype html>[A]<p>x</p>", insertAgent("<!doctype html><p>x</p>", "[A]", true))
+        assertEquals("<!doctype html><html><head>[A]<title>t", insertAgent("<!doctype html><html><head><title>t", "[A]", true))
+        val commented = "<html><head><!-- <script>old()</script> </head> --><title>t</title></head></html>"
+        assertEquals(commented.indexOf("</head></html>"), insertAgent(commented, "[A]", true).indexOf("[A]"))
+        val late = "<html><head><script>a()</script><meta charset=\"windows-1251\"></head></html>"
+        assertContains(insertAgent(late, "[A]", false), "<head><meta charset=\"windows-1251\">[A]<script>")
+        assertContains(insertAgent(late, "[A]", true), "<head>[A]<script>")
+        assertEquals("a=\"\\u2014\"", asciiScript("a=\"\u2014\""))
+        assertTrue(inject(emptyList()).bodyToString().all { it.code < 128 })
     }
 
     @Test fun `responses for Repeater and Scanner are never instrumented`() {

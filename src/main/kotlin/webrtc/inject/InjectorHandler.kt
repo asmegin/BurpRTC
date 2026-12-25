@@ -6,7 +6,9 @@ import burp.api.montoya.http.handler.HttpRequestToBeSent
 import burp.api.montoya.http.handler.HttpResponseReceived
 import burp.api.montoya.http.handler.RequestToBeSentAction
 import burp.api.montoya.http.handler.ResponseReceivedAction
+import burp.api.montoya.http.message.requests.HttpRequest
 import burp.api.montoya.http.message.responses.HttpResponse
+import burp.api.montoya.utilities.CompressionType
 import webrtc.bridge.BridgeEndpoint
 import webrtc.config.ConfigStore
 import webrtc.config.WebRtcConfig
@@ -49,7 +51,16 @@ class InjectorHandler(
     override fun handleHttpRequestToBeSent(req: HttpRequestToBeSent): RequestToBeSentAction {
         if (sessions != null && !req.toolSource().isFromTool(burp.api.montoya.core.ToolType.EXTENSIONS))
             runCatching { sessions?.observe(req) }
-        return RequestToBeSentAction.continueWith(req)
+        // A 304 would make the browser reuse a cached copy without the agent (or with an expired bridge session).
+        val fresh = runCatching {
+            val cfg = configStore.config
+            if (!cfg.injectionEnabled || !req.toolSource().isFromTool(burp.api.montoya.core.ToolType.PROXY) || req.method() != "GET") null
+            else if (CONDITIONAL_HEADERS.none(req::hasHeader) || !isDocumentRequest(req) ||
+                !(req.headerValue("Sec-Fetch-Dest") != null || req.headerValue("Accept").orEmpty().contains("text/html", true)) ||
+                !ScopeGate.hostAllowed(req.httpService().host(), cfg.hostAllowList) || !scope.inScope(req.url()) || !bridgeReady(cfg)) null
+            else CONDITIONAL_HEADERS.fold(req as HttpRequest) { r, name -> if (r.hasHeader(name)) r.withRemovedHeader(name) else r }
+        }.getOrNull()
+        return RequestToBeSentAction.continueWith(fresh ?: req)
     }
 
     override fun handleHttpResponseReceived(resp: HttpResponseReceived): ResponseReceivedAction {
@@ -88,6 +99,14 @@ class InjectorHandler(
             return ResponseReceivedAction.continueWith(resp)
         }
 
+        // Only full documents can run the agent. HTML fragments fetched by scripts must stay unchanged.
+        if (request.method() == "HEAD" || resp.statusCode().toInt() in BODYLESS_STATUS || !isDocumentRequest(request)) return ResponseReceivedAction.continueWith(resp)
+        var bodyStr = try { decodedBody(resp) } catch (e: Exception) {
+            api.logging().logToError("[inject] $url not instrumented: ${e.message}. Enable 'Unpack compressed responses' in Burp's proxy settings.")
+            return ResponseReceivedAction.continueWith(resp)
+        }
+        if (bodyStr.isEmpty()) return ResponseReceivedAction.continueWith(resp)
+
         // Do not relax any policy if the bridge configuration or agent is unusable.
         if (!bridgeReady(cfg)) return ResponseReceivedAction.continueWith(resp)
         val agent = try {
@@ -112,16 +131,13 @@ class InjectorHandler(
             }
         }
 
-        var bodyStr = out.bodyToString()
         if (cfg.stripCsp) bodyStr = META_CSP_REGEX.replace(bodyStr, "")
 
-        val idx = injectionPoint(bodyStr)
-        val injected = if (idx >= 0) {
-            bodyStr.substring(0, idx) + agent + bodyStr.substring(idx)
-        } else {
-            agent + bodyStr
-        }
-        out = out.withBody(injected)
+        // The body is no longer compressed, and a cached copy would carry a stale bridge session.
+        val replaced = out.headers().filter { h -> REPLACED_HEADERS.any { it.equals(h.name(), true) } }
+        if (replaced.isNotEmpty()) out = out.withRemovedHeaders(replaced)
+        out = out.withAddedHeader("Cache-Control", "no-store")
+        out = out.withBody(insertAgent(bodyStr, agent, CHARSET_PARAMETER_REGEX.containsMatchIn(contentType)))
         api.logging().logToOutput("[inject] agent injected into $url")
         return ResponseReceivedAction.continueWith(out)
     }
@@ -142,7 +158,8 @@ class InjectorHandler(
               command: ${jsonStr(bridgeBase + cfg.commandPath + "?session=" + session)}
             };
         """.trimIndent()
-        return "\n<script>\n$cfgJs\n$agentSrc\n</script>\n"
+        // Burp converts text bodies one byte per character, so the script must be plain ASCII.
+        return "\n<script>\n${asciiScript("$cfgJs\n$agentSrc")}\n</script>\n"
     }
 
     private fun loadCustomAgent(path: String): String? {
@@ -157,16 +174,24 @@ class InjectorHandler(
         }
     }
 
-    /**
-     * Before the first <script> inside <head>, so the agent hooks RTCPeerConnection,
-     * createDataChannel and WebSocket before application code runs; otherwise before
-     * </head>. Meta charset and other leading head elements stay ahead of the agent.
-     */
-    private fun injectionPoint(body: String): Int {
-        val head = body.indexOf("</head>", ignoreCase = true)
-        if (head < 0) return -1
-        val script = SCRIPT_TAG_REGEX.find(body)?.range?.first ?: -1
-        return if (script in 0 until head) script else head
+    /** Browsers send Sec-Fetch-Dest over HTTPS; without it only script-initiated requests can be recognised. */
+    private fun isDocumentRequest(request: HttpRequest): Boolean {
+        val destination = request.headerValue("Sec-Fetch-Dest")
+        if (destination != null) return destination.trim().lowercase() in DOCUMENT_DESTINATIONS
+        return !request.headerValue("X-Requested-With").equals("XMLHttpRequest", true)
+    }
+
+    private fun decodedBody(resp: HttpResponseReceived): String {
+        val encoding = resp.headerValue("Content-Encoding")?.trim()?.lowercase().orEmpty()
+        if (encoding.isEmpty() || encoding == "identity") return resp.bodyToString()
+        val type = when (encoding) {
+            "gzip", "x-gzip" -> CompressionType.GZIP
+            "deflate" -> CompressionType.DEFLATE
+            "br" -> CompressionType.BROTLI
+            else -> error("unsupported Content-Encoding '$encoding'")
+        }
+        if (resp.body().length() == 0) return ""
+        return api.utilities().compressionUtils().decompress(resp.body(), type).toString()
     }
 
     private fun jsonStr(s: String): String =
@@ -175,8 +200,41 @@ class InjectorHandler(
     companion object {
         private val META_CSP_REGEX =
             Regex("(?is)<meta[^>]+http-equiv=[\"']?content-security-policy[\"']?[^>]*>")
-        private val SCRIPT_TAG_REGEX = Regex("<script[\\s>]", RegexOption.IGNORE_CASE)
+        private val CHARSET_PARAMETER_REGEX = Regex("charset\\s*=", RegexOption.IGNORE_CASE)
+        private val DOCUMENT_DESTINATIONS = setOf("document", "iframe", "frame", "embed", "object")
+        private val CONDITIONAL_HEADERS = listOf("If-None-Match", "If-Modified-Since")
+        private val REPLACED_HEADERS = listOf("Content-Encoding", "Cache-Control", "ETag", "Last-Modified", "Expires")
+        private val BODYLESS_STATUS = setOf(204, 205, 206, 304)
     }
+}
+
+private val COMMENT_REGEX = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
+private val SCRIPT_TAG_REGEX = Regex("<script[\\s>]", RegexOption.IGNORE_CASE)
+private val DOCUMENT_START_REGEXES = listOf("<head(?:\\s[^>]*)?>", "<html(?:\\s[^>]*)?>", "<!doctype[^>]*>").map { Regex(it, RegexOption.IGNORE_CASE) }
+private val META_CHARSET_REGEX = Regex("<meta\\s[^>]*?charset\\s*=\\s*[\"']?\\s*([A-Za-z0-9_-]+)[^>]*>", RegexOption.IGNORE_CASE)
+
+/**
+ * Places [agent] before the first script in the head, so it hooks the WebRTC and WebSocket
+ * APIs before application code runs; otherwise before </head>, or after the opening tags of
+ * a page without one. The doctype stays first (no quirks mode) and comments are ignored.
+ */
+internal fun insertAgent(body: String, agent: String, charsetDeclared: Boolean): String {
+    val visible = COMMENT_REGEX.replace(body) { " ".repeat(it.value.length) }
+    val head = visible.indexOf("</head>", ignoreCase = true)
+    val script = SCRIPT_TAG_REGEX.find(visible)?.range?.first ?: -1
+    val meta = META_CHARSET_REGEX.find(visible)
+    val index = when {
+        head >= 0 -> if (script in 0 until head) script else head
+        else -> DOCUMENT_START_REGEXES.firstNotNullOfOrNull { it.find(visible) }?.range?.last?.plus(1) ?: 0
+    }
+    // Browsers look for <meta charset> only near the start; do not push it out of reach.
+    val charset = meta?.takeIf { !charsetDeclared && it.range.first >= index }?.let { "<meta charset=\"${it.groupValues[1]}\">" }.orEmpty()
+    return body.substring(0, index) + charset + agent + body.substring(index)
+}
+
+internal fun asciiScript(source: String): String {
+    if (source.all { it.code < 128 }) return source
+    return buildString(source.length + 64) { source.forEach { c -> if (c.code < 128) append(c) else append("\\u%04x".format(c.code)) } }
 }
 
 /** Preserve the first frame-ancestors directive in each comma-separated policy. */

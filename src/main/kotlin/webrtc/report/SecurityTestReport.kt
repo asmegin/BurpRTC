@@ -139,6 +139,7 @@ object SecurityTestReport {
         absent(SecurityArea.SDP, "Active SDP mutation / parser fuzz", events.any { it.type in setOf("sdp-mutation", "sdp-result", "sdp-error", "sdp-fuzz-result", "sdp-fuzz-error", "sdp-fuzz-summary") }, "No recorded mutation or fuzz case. Enabled rules and generated payloads are not test results.")
 
         val inputs = webrtc.external.ExternalInputs.detect(config, events)
+        webrtc.telemetry.TurnCredentialAudit.audit(inputs.iceServers).forEach { add(SecurityArea.NAT, "TURN credential lifetime", if (it.review) Status.REVIEW else Status.OBSERVED, it.text) }
         if (inputs.iceServers.isNotEmpty()) add(SecurityArea.NAT, "ICE server configuration", Status.CONFIGURED,
             inputs.iceServers.joinToString("; ") { "urls=${it.urls.joinToString(",")} username=${it.username} credential=${it.credential}" })
         val probes = events.filter { it.type in setOf("ice-probe-candidate", "ice-probe-result", "ice-probe-error") }
@@ -281,7 +282,7 @@ object SecurityTestReport {
             val (area, checks) = when (testId) {
                 "TRN-01" -> SecurityArea.NAT to emptySet()
                 "TRN-02" -> SecurityArea.NAT to setOf(CoverageCheck.TURN_AUTH)
-                "TRN-04", "TRN-05" -> SecurityArea.NAT to setOf(CoverageCheck.TURN_ABUSE)
+                "TRN-04", "TRN-05", "TRN-10" -> SecurityArea.NAT to setOf(CoverageCheck.TURN_ABUSE)
                 "TRN-07" -> SecurityArea.NAT to emptySet()
                 "SIG-02", "SIG-03" -> SecurityArea.SIGNALING to setOf(CoverageCheck.WEBSOCKET_AUTH, CoverageCheck.SIGNALING_AUTH)
                 "SIG-04", "SIG-06" -> SecurityArea.AUTH to setOf(CoverageCheck.SIGNALING_AUTH, CoverageCheck.API_SECURITY)

@@ -2,7 +2,7 @@
 
 **One-line summary:** WebRTC security testing for Burp Suite — instruments browser calls, audits SDP/ICE/DTLS and STUN/TURN, tests signaling and DataChannel access control, and reports findings as Burp issues.
 
-**Version 1.3.5** · JDK 21 · Burp Montoya API 2026.7 · [Apache 2.0](LICENSE)
+**Version 1.4.0** · JDK 21 · Burp Montoya API 2026.7 · [Apache 2.0](LICENSE)
 
 > **Authorized testing only.** Every active action is gated on Burp **Target scope**,
 > the host allow-list and the agent switch.
@@ -42,6 +42,8 @@ listener there. Session-specific inputs and live controls stay on the test scree
 - While the agent is enabled, the Content-Security-Policy of allow-listed pages is
   relaxed in the proxied browser so the agent can run. Other Burp tools see the
   original response.
+- If Chrome asks to let the site reach your local network, allow it. The agent
+  reports to a bridge on your own machine.
 - STUN/TURN and TLS checks connect directly from your machine, not through Burp's
   upstream proxy.
 - Browser-runner identities support cookies for the start URL. For header-based

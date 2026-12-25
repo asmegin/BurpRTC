@@ -44,7 +44,8 @@ class SessionAuthorizationTest {
         assertEquals(5, f.catalog.snapshot().single().requests.size)
         val id = f.catalog.snapshot().single().id; f.catalog.select(id, true)
         repeat(101) { f.catalog.observe(request(headers = mapOf("Authorization" to "Bearer session-$it"))) }
-        assertEquals(100, f.catalog.snapshot().size); assertTrue(f.catalog.selection().isEmpty())
+        assertEquals(100, f.catalog.snapshot().size)
+        assertEquals(id, f.catalog.selection().single().id, "a ticked session outlives newer unticked ones")
     }
     @Test fun `matching form and query values remain separate credential bundles`() {
         val f = AuthzFixture()

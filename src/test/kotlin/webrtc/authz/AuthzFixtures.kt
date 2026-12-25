@@ -63,3 +63,6 @@ internal class AuthzFixture {
     val catalog = SessionCatalog(config, scope)
     val runner = AuthzMatrixRunner(api, config, scope)
 }
+
+/** Lets tests in other packages reuse the in-memory Burp stub. */
+internal object AuthzFixtureAccess { fun config() = AuthzFixture().config }

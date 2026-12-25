@@ -28,22 +28,25 @@ class AuthzPanel(private val api: MontoyaApi, private val config: ConfigStore,
     private val swaps = textArea()
     private val status = JLabel()
     private val tabs = JTabbedPane()
+    // Snapshots owned by the EDT: the catalogs change on Burp's HTTP threads, and rows must stay stable between table events.
+    private var inviteRows: List<InviteLink> = links?.invites().orEmpty()
+    private var artifactRows: List<Artifact> = links?.artifacts().orEmpty()
     private val inviteModel by lazy { object : AbstractTableModel() {
         private val cols = arrayOf("Link", "Token", "Guessability", "Validation requests", "First seen")
-        override fun getRowCount() = links?.invites()?.size ?: 0
+        override fun getRowCount() = inviteRows.size
         override fun getColumnCount() = cols.size
         override fun getColumnName(column: Int) = cols[column]
-        override fun getValueAt(row: Int, column: Int): Any = links!!.invites()[row].let { l -> when (column) {
+        override fun getValueAt(row: Int, column: Int): Any = inviteRows[row].let { l -> when (column) {
             0 -> l.pageUrl; 1 -> "${l.tokenName} (${l.location})"; 2 -> l.guessability; 3 -> l.validations.size; else -> l.firstSeen.toString().take(19).replace('T', ' ')
         } }
     } }
     private val inviteTable by lazy { JTable(inviteModel).apply { autoCreateRowSorter = true; TableCopyUi.install(this) } }
     private val artifactModel by lazy { object : AbstractTableModel() {
         private val cols = arrayOf("Download", "Kind", "Captured with", "Signed link")
-        override fun getRowCount() = links?.artifacts()?.size ?: 0
+        override fun getRowCount() = artifactRows.size
         override fun getColumnCount() = cols.size
         override fun getColumnName(column: Int) = cols[column]
-        override fun getValueAt(row: Int, column: Int): Any = links!!.artifacts()[row].let { a -> when (column) {
+        override fun getValueAt(row: Int, column: Int): Any = artifactRows[row].let { a -> when (column) {
             0 -> a.url; 1 -> a.kind; 2 -> sessions.byId(a.ownerSession)?.let { "${it.label}${if (it.identity.role.isNotBlank()) " (${it.identity.role})" else ""}" } ?: "unknown"
             else -> if (LinkCatalogs.isSigned(a.url)) "yes" else ""
         } }
@@ -109,7 +112,11 @@ class AuthzPanel(private val api: MontoyaApi, private val config: ConfigStore,
                 add(UiKit.emptyTable(artifactTable, "No downloads captured", "Exchange a document in the call and download it, or open a recording, through Burp."), BorderLayout.CENTER)
                 add(UiKit.toolbar(UiKit.primary(JButton("Test downloads").apply { addActionListener { testArtifacts() } })), BorderLayout.SOUTH)
             })
-            links.onChange { SwingUtilities.invokeLater { inviteModel.fireTableDataChanged(); artifactModel.fireTableDataChanged() } }
+            links.onChange { SwingUtilities.invokeLater {
+                val invites = links.invites(); val artifacts = links.artifacts()
+                if (invites != inviteRows) { inviteRows = invites; inviteModel.fireTableDataChanged() }
+                if (artifacts != artifactRows) { artifactRows = artifacts; artifactModel.fireTableDataChanged() }
+            } }
         }
         run.addActionListener { compare() }
         stop.addActionListener { cancelled = true; stop.isEnabled = false; status.text = "Stopping after the current request…" }
@@ -162,13 +169,16 @@ class AuthzPanel(private val api: MontoyaApi, private val config: ConfigStore,
         }
         return count
     }
-    private fun testLinks(recheck: Boolean) = background("link tests") {
-        val tester = linkTester ?: return@background
-        val selected = inviteTable.selectedRows.map { links!!.invites()[inviteTable.convertRowIndexToModel(it)] }.ifEmpty { links!!.invites().take(5) }
-        selected.forEach { if (!cancelled) tester.testInvite(it, { !cancelled }, ::addResult, recheck) }
+    private fun testLinks(recheck: Boolean) {
+        val tester = linkTester ?: return
+        val selected = inviteTable.selectedRows.map { inviteRows[inviteTable.convertRowIndexToModel(it)] }.ifEmpty { inviteRows.take(5) }
+        background("link tests") { selected.forEach { if (!cancelled) tester.testInvite(it, { !cancelled }, ::addResult, recheck) } }
     }
-    private fun testArtifacts() = background("download tests") {
-        val selected = artifactTable.selectedRows.map { links!!.artifacts()[artifactTable.convertRowIndexToModel(it)] }
+    private fun testArtifacts() {
+        val selected = artifactTable.selectedRows.map { artifactRows[artifactTable.convertRowIndexToModel(it)] }
+        background("download tests") { testArtifacts(selected) }
+    }
+    private fun testArtifacts(selected: List<Artifact>) {
         if (selected.isEmpty()) runArtifacts({ !cancelled }) {} else {
             val pool = sessions.selection().ifEmpty { sessions.snapshot() }.filter { AuthTokens.hasCredentials(it.identity) }.take(6)
             selected.forEach { if (!cancelled) linkTester!!.testArtifact(it, pool, sessions.byId(it.ownerSession), { !cancelled }, ::addResult) }
@@ -185,6 +195,18 @@ class AuthzPanel(private val api: MontoyaApi, private val config: ConfigStore,
                 SwingUtilities.invokeLater { updateStatus(); status.text = if (cancelled) "Stopped $label" else "Finished $label; inspect verdicts in Results" }
             }
         }, "webrtc-$label").apply { isDaemon = true }.start()
+    }
+    /** Context-menu run. Uses the same busy state, Stop button and cancellation as the buttons on this tab. */
+    fun runRequests(requests: List<HttpRequest>) {
+        if (running) { status.text = "Another comparison is running; stop it or wait, then send the request again"; return }
+        val identities = selectedProfiles
+        background("access checks") {
+            for (request in requests) {
+                if (cancelled) break
+                runCatching { runner.run(request, identities.ifEmpty { config.config.identities }, "Burp selected request", { !cancelled }, true) { addResult(it) } }
+                    .onFailure { UiKit.logError(it); addResult(AuthzResult(request.url(), "ERROR", 0, 0, "", false, false, it.message.orEmpty(), null)) }
+            }
+        }
     }
     fun selectedIdentities(): List<IdentityProfile> = selectedProfiles
     fun stage(requests: List<HttpRequestResponse>) {
@@ -277,7 +299,6 @@ class AuthzPanel(private val api: MontoyaApi, private val config: ConfigStore,
     }
     private fun sendToRepeater() { selectedResult()?.requestResponse?.request()?.let { api.repeater().sendToRepeater(it) } }
     fun stopComparison() { cancelled = true }
-    fun isCancelled(): Boolean = cancelled
     private fun copy(value: String) { if (value.isNotEmpty()) Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(value), null) }
     private fun Any?.orEmptyText() = this?.toString().orEmpty()
     private fun textArea() = JTextArea().apply { isEditable = false; lineWrap = true; wrapStyleWord = true; border = BorderFactory.createEmptyBorder(8, 10, 8, 10) }

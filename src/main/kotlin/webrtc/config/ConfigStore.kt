@@ -66,8 +66,18 @@ class ConfigStore(private val api: MontoyaApi) {
             })
     }
 
-    fun save(newConfig: WebRtcConfig) {
-        if (newConfig == config) return
+    /** Atomic read-modify-write; use this instead of save(config.copy(...)) so concurrent edits are not lost. */
+    fun update(change: (WebRtcConfig) -> WebRtcConfig) = commit { change(config) }
+
+    fun save(newConfig: WebRtcConfig) = commit { newConfig }
+
+    private fun commit(next: () -> WebRtcConfig) {
+        val saved = synchronized(this) { next().also { if (it == config) return; persist(it) } }
+        // Outside the lock: listeners may take their own locks or save again.
+        listeners.forEach { listener -> runCatching { listener(saved) } }
+    }
+
+    private fun persist(newConfig: WebRtcConfig) {
         api.persistence().extensionData()
             .setString(key, json.encodeToString(WebRtcConfig.serializer(), withoutLocalPaths(newConfig)))
         runCatching {
@@ -77,7 +87,6 @@ class ConfigStore(private val api: MontoyaApi) {
             preferences.setString("burprtc.browserPath", newConfig.browserRunner.browserPath)
         }
         config = newConfig
-        listeners.forEach { listener -> runCatching { listener(newConfig) } }
     }
 
     fun toJson(cfg: WebRtcConfig): String = json.encodeToString(WebRtcConfig.serializer(), cfg)

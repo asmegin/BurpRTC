@@ -65,11 +65,19 @@ object Tokens {
             else -> "At most ${bits.toInt()} bits (length/charset estimate)"
         }
     }
-    /** Changes one character so the token keeps its format but no longer matches. */
+    /**
+     * Changes one character so the token keeps its format but no longer matches. The last
+     * character is avoided: in base64url its low bits can be padding, so changing it may
+     * leave the decoded token (or JWT signature) identical.
+     */
     fun altered(token: String): String {
-        val last = token.last()
-        val replacement = when { last.isDigit() -> if (last == '9') '0' else last + 1; last.isLetter() -> if (last == 'z' || last == 'Z') last - 1 else last + 1; else -> 'A' }
-        return token.dropLast(1) + replacement
+        val start = if (AuthTokens.jwtClaims(token) != null) token.lastIndexOf('.') + 1 else 0
+        val middle = start + (token.length - start) / 2
+        val index = (middle until token.length).firstOrNull { token[it].isLetterOrDigit() }
+            ?: token.indices.lastOrNull { token[it].isLetterOrDigit() } ?: return token + "A"
+        val c = token[index]
+        val replacement = when { c.isDigit() -> if (c == '9') '0' else c + 1; c == 'z' || c == 'Z' -> c - 1; else -> c + 1 }
+        return token.replaceRange(index, index + 1, replacement.toString())
     }
 }
 
@@ -94,7 +102,7 @@ class LinkCatalogs(private val config: ConfigStore, private val scope: ScopeGate
             Tokens.find(url)?.let { (name, token, location) ->
                 val key = "$name|$token"
                 if (key !in invites) {
-                    invites[key] = InviteLink(++nextId, url, name, token, location, Instant.now(), req)
+                    invites[key] = InviteLink(++nextId, url, name, token, location, Instant.now(), req.retained())
                     while (invites.size > 50) invites.remove(invites.keys.first())
                     changed()
                 }
@@ -107,14 +115,14 @@ class LinkCatalogs(private val config: ConfigStore, private val scope: ScopeGate
             invites.entries.firstOrNull { (_, link) -> link.token.length >= 6 && text.contains(link.token) }?.let { entry ->
                 val link = entry.value
                 if (link.validations.none { it.method() == req.method() && it.url() == url } && link.validations.size < 3 && req.method() in setOf("GET", "HEAD", "POST")) {
-                    entry.setValue(link.copy(validations = link.validations + req)); changed()
+                    entry.setValue(link.copy(validations = link.validations + req.retained())); changed()
                 }
             }
         }
         if (req.method() == "GET" && status in 200..299) artifactKind(url, contentType, contentDisposition)?.let { kind ->
             val key = url.substringBefore('#')
             if (key !in artifacts) {
-                artifacts[key] = Artifact(++nextId, url, kind, req, ownerSession, Instant.now())
+                artifacts[key] = Artifact(++nextId, url, kind, req.retained(), ownerSession, Instant.now())
                 while (artifacts.size > 50) artifacts.remove(artifacts.keys.first())
                 changed()
             }
@@ -163,11 +171,12 @@ class LinkTester(private val api: MontoyaApi, private val config: ConfigStore, p
         val host = runCatching { URI(url).host }.getOrNull()
         return shouldContinue() && cfg.injectionEnabled && host != null && ScopeGate.hostAllowed(host, cfg.hostAllowList) && scope.inScope(url)
     }
+    private fun stored(rr: HttpRequestResponse) = runCatching { rr.copyToTempFile() ?: rr }.getOrDefault(rr)
     private fun skipped(url: String, note: String) = AuthzResult(url, "SKIPPED", 0, 0, "", false, false, note, null)
     private fun hash(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }.take(16)
     private fun stripCredentials(req: HttpRequest): HttpRequest {
         var out = req
-        AuthTokens.headers.forEach { if (out.hasHeader(it)) out = out.withRemovedHeader(it) }
+        (AuthTokens.headers + config.config.identities.flatMap { it.headers.keys }).distinct().forEach { if (out.hasHeader(it)) out = out.withRemovedHeader(it) }
         return out
     }
 
@@ -197,7 +206,7 @@ class LinkTester(private val api: MontoyaApi, private val config: ConfigStore, p
             else -> "No verdict."
         }
         return AuthzResult(url, variant, status, body.length, hash(body), same, flagged || verdict == AuthzResult.LIKELY_VIOLATION,
-            "$note. $interpretation", rr, baseline, expectation, verdict)
+            "$note. $interpretation", stored(rr), stored(baseline), expectation, verdict)
     }
 
     fun testInvite(link: InviteLink, shouldContinue: () -> Boolean, emit: (AuthzResult) -> Unit, recheck: Boolean = false) {
@@ -236,12 +245,14 @@ class LinkTester(private val api: MontoyaApi, private val config: ConfigStore, p
 
     private fun replaceToken(req: HttpRequest, token: String, replacement: String): HttpRequest? {
         val path = req.path(); val body = req.bodyToString()
-        if (!path.contains(token) && !body.contains(token)) return null
         val encoded = java.net.URLEncoder.encode(token, Charsets.UTF_8)
+        if (listOf(path, body).none { it.contains(token) || it.contains(encoded) }) return null
+        val encodedReplacement = java.net.URLEncoder.encode(replacement, Charsets.UTF_8)
         var out = req
         if (path.contains(token)) out = out.withPath(path.replace(token, replacement))
-        else if (path.contains(encoded)) out = out.withPath(path.replace(encoded, replacement))
+        else if (path.contains(encoded)) out = out.withPath(path.replace(encoded, encodedReplacement))
         if (body.contains(token)) out = out.withBody(body.replace(token, replacement))
+        else if (body.contains(encoded)) out = out.withBody(body.replace(encoded, encodedReplacement))
         return out
     }
 
@@ -266,7 +277,8 @@ class LinkTester(private val api: MontoyaApi, private val config: ConfigStore, p
             emit(result(url, "artifact:${session.label}", rr, baseRr, "${artifact.kind} requested with ${session.label}'s credentials", expectation,
                 !expectation.startsWith("allowed")))
         }
-        val anonymous = stripCredentials(artifact.request)
+        // Tokens in the query string are credentials too, unless they are the signature of a bearer link.
+        val anonymous = stripCredentials(artifact.request).let { if (signed) it else runCatching { AuthTokens.apply(it, null) }.getOrDefault(it) }
         if (!permitted(anonymous.url(), shouldContinue)) return
         val rr = api.http().sendRequest(anonymous)
         emit(result(url, "artifact:no-credentials", rr, baseRr, "${artifact.kind} requested without session credentials" +
@@ -274,6 +286,7 @@ class LinkTester(private val api: MontoyaApi, private val config: ConfigStore, p
             if (signed) "bearer signed link" else "deny (no credentials)", !signed))
         neighbour(url)?.let { (lower, higher) ->
             for ((label, next) in listOf("artifact:id-1" to lower, "artifact:id+1" to higher)) {
+                if (next == null) continue
                 val request = artifact.request.withPath(URI(next).rawPath + (URI(next).rawQuery?.let { "?$it" } ?: ""))
                 if (!permitted(request.url(), shouldContinue)) return
                 val neighbourRr = api.http().sendRequest(request)
@@ -285,12 +298,12 @@ class LinkTester(private val api: MontoyaApi, private val config: ConfigStore, p
         }
     }
 
-    private fun neighbour(url: String): Pair<String, String>? = runCatching {
+    private fun neighbour(url: String): Pair<String?, String>? = runCatching {
         val uri = URI(url)
         val match = NUMERIC_SEGMENT_REGEX.findAll(uri.rawPath).lastOrNull() ?: return null
         val value = match.groupValues[1].toLong()
-        fun with(n: Long) = "${uri.scheme}://${uri.rawAuthority}" + uri.rawPath.replaceRange(match.range, "/$n") + (uri.rawQuery?.let { "?$it" } ?: "")
-        with(maxOf(0, value - 1)) to with(value + 1)
+        fun with(n: Long) = "${uri.scheme}://${uri.rawAuthority}" + uri.rawPath.replaceRange(match.range, "/" + n.toString().padStart(if (match.groupValues[1].startsWith("0")) match.groupValues[1].length else 0, '0')) + (uri.rawQuery?.let { "?$it" } ?: "")
+        (if (value > 0) with(value - 1) else null) to with(value + 1)
     }.getOrNull()
 
     companion object {

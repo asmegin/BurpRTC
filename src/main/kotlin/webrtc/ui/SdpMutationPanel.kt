@@ -244,7 +244,7 @@ class SdpMutationPanel(private val store: ConfigStore, telemetry: TelemetryTable
                 mediaDirection = direction.selectedItem as String,
                 rules = ruleEditors.map { SdpTextRule(it.find.text, it.replacement.text) }
             )
-            store.save(store.config.copy(sdpMutation = mutation))
+            store.update { it.copy(sdpMutation = mutation) }
             status.text = if (mutation.enabled) "Saved · enabled" else "Saved · disabled"
         } catch (e: Exception) {
             status.text = "Not saved: ${e.message ?: "invalid settings"}"

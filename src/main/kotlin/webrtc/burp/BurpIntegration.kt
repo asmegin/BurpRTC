@@ -26,17 +26,18 @@ import java.time.Instant
 /** Burp Collaborator (Professional only). The client key is persisted so callbacks survive reloads. */
 class BurpCollaborator(private val api: MontoyaApi, private val loadSecret: () -> String?, private val saveSecret: (String) -> Unit) : OutOfBand {
     @Volatile private var client: CollaboratorClient? = null
-    @Volatile private var unavailable = false
+    @Volatile private var retryAt = 0L
     @Synchronized private fun client(): CollaboratorClient? {
-        if (unavailable) return null
         client?.let { return it }
+        // Collaborator can be disabled or briefly unreachable; retry later instead of giving up for the whole session.
+        if (System.currentTimeMillis() < retryAt) return null
         return runCatching {
             val existing = loadSecret()?.takeIf { it.isNotBlank() }
             val created = existing?.let { runCatching { api.collaborator().restoreClient(SecretKey.secretKey(it)) }.getOrNull() }
                 ?: api.collaborator().createClient()
             saveSecret(created.getSecretKey().toString())
             created
-        }.onFailure { unavailable = true }.getOrNull().also { client = it }
+        }.onFailure { retryAt = System.currentTimeMillis() + 60_000 }.getOrNull().also { client = it }
     }
     fun available(): Boolean = client() != null
     override fun payload(customData: String): String = client()?.generatePayload(customData)?.toString()
@@ -75,11 +76,15 @@ class IssueReporter(
 
     fun report(spec: Spec): Boolean {
         if (!config.config.burpIssues) return false
+        // Resolve the URL before recording the key, so an unusable URL cannot suppress a later report of the same issue.
+        val baseUrl = httpUrl(spec.baseUrl) ?: run {
+            logOutput("[issues] '${spec.name}' has no HTTP(S) URL to attach to (${spec.baseUrl.take(200)}); it stays in Evidence only")
+            return false
+        }
         synchronized(reported) {
             if (!reported.add(spec.key)) return false
             while (reported.size > 10_000) reported.remove(reported.first())
         }
-        val baseUrl = httpUrl(spec.baseUrl) ?: return false
         val raw = buildJsonObject { put("type", "burp-issue"); put("frame", baseUrl); put("detail", "Burp issue added: ${spec.name}"); put("severity", spec.severity.name); put("key", spec.key) }
         telemetry.add(TelemetryEvent(telemetry.nextSeq(), Instant.now().toString(), "burp-issue", baseUrl, "", false, "Burp issue added: ${spec.name}", raw.toString()))
         runCatching { sink(spec.copy(baseUrl = baseUrl)) }.onFailure { err ->
@@ -117,7 +122,7 @@ class IssueReporter(
                     "Burp Collaborator received a ${o.str("interactionType")} interaction for canary ${o.str("canaryId")} ('${o.str("context")}') from ${o.str("clientIp")}.\n\n${o.str("interaction").orEmpty().take(4000)}",
                     if (callback) "Validate and allow-list outbound URLs (webhooks, recording/export targets, avatars, document imports). Block internal and metadata addresses."
                     else "Encode user-controlled values before rendering them as HTML.",
-                    o.str("frame") ?: event.frame, if (callback || http) AuditIssueSeverity.MEDIUM else AuditIssueSeverity.LOW,
+                    canaryBaseUrl(o.str("canaryId").orEmpty()), if (callback || http) AuditIssueSeverity.MEDIUM else AuditIssueSeverity.LOW,
                     if (http) AuditIssueConfidence.FIRM else AuditIssueConfidence.TENTATIVE,
                     "Collaborator payloads are unique per canary. A DNS-only interaction can come from link previews or scanners."))
             }
@@ -139,6 +144,14 @@ class IssueReporter(
                     "Review the full evidence in the extension's Security checks tab and restrict the demonstrated behaviour.",
                     scopeUrl(outcome.str("target").orEmpty()) ?: event.frame, severity(outcome.str("severity")), AuditIssueConfidence.FIRM,
                     "Recorded by the extension's built-in protocol or scenario runner with a passing positive control."))
+                else if (outcome.str("testId") == "TRN-10") {
+                    val accepted = webrtc.protocol.RelayPeerPolicy.accepted(outcome)
+                    if (accepted.isNotEmpty()) report(Spec("trn10|${outcome.str("target")}", "TURN server permits relaying to internal addresses",
+                        "${outcome.str("target")} accepted CreatePermission requests for these peers:\n${accepted.joinToString("\n") { "  - $it" }}\n\nNo data was sent to them.",
+                        "Deny loopback, private, link-local, carrier-grade NAT and cloud metadata ranges as relay peers (for coturn: denied-peer-ip and no-loopback-peers).",
+                        scopeUrl(outcome.str("target").orEmpty()) ?: event.frame, AuditIssueSeverity.MEDIUM, AuditIssueConfidence.TENTATIVE,
+                        "An accepted permission shows that the TURN server applies no peer restriction to that address. It does not prove that a service there is reachable; confirm with a peer you control."))
+                }
             }
             "dc-case-result" -> {
                 val element = o?.get("result") ?: return
@@ -166,6 +179,16 @@ class IssueReporter(
                 }
             }
         }
+    }
+
+    /**
+     * The Collaborator host is not the vulnerable application. Attach the issue to the page
+     * that last returned or executed the canary, otherwise to the first allowed host.
+     */
+    private fun canaryBaseUrl(id: String): String {
+        val marker = "\"canaryId\":\"$id\""
+        val seen = telemetry.snapshot().lastOrNull { it.type.startsWith("xss-canary-") && it.raw.contains(marker) && httpUrl(it.frame) != null }?.frame
+        return seen ?: config.config.hostAllowList.firstOrNull { it.isNotBlank() && !it.equals("all", true) }?.let { "https://${it.trim().removePrefix("*.")}/" }.orEmpty()
     }
 
     private fun severity(value: String?) = when (value) {

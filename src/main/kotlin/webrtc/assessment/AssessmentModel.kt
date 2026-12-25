@@ -12,11 +12,11 @@ object TestRegistry {
     val definitions: List<TestDefinition> = Json.decodeFromString(
         javaClass.getResourceAsStream("/assessment/catalog.json")!!.bufferedReader().use { it.readText() })
     val byId = definitions.associateBy { it.id }
-    val protocolTests = setOf("TRN-01", "TRN-02", "TRN-04", "TRN-05", "TRN-07")
+    val protocolTests = setOf("TRN-01", "TRN-02", "TRN-04", "TRN-05", "TRN-07", "TRN-10")
     val passiveTests = setOf("COR-01", "COR-02", "COR-03", "COR-04", "COR-05", "SIG-01", "WEB-01", "WEB-02", "WEB-03")
     // Checks needing only captured observations / discovered ICE listeners. Forwarding
     // checks use a second allocation as the peer when no echo destination is supplied.
-    val automaticProtocolTests = setOf("TRN-01", "TRN-02", "TRN-04", "TRN-05", "TRN-07")
+    val automaticProtocolTests = protocolTests
     val automaticTests: Set<String> = definitions.map { it.id }.filter { it in passiveTests || it in automaticProtocolTests }.toSet()
     val scenarioTests = definitions.filter { it.id.startsWith("SIG-") || it.id.startsWith("APP-") || it.id.startsWith("SFU-") ||
         it.id in setOf("TRN-03", "DCH-02", "WEB-03", "RES-01", "RES-03", "ICE-01", "ICE-05", "SDP-02", "SDP-03", "DTL-03", "MED-02", "SIP-02", "SIP-04") }.map { it.id }.toSet() - setOf("SIG-01", "APP-04", "WEB-03")
@@ -50,6 +50,7 @@ object TestRegistry {
         "TRN-04" -> "Verify TURN forwarding (second allocation, or your UDP echo peer)"
         "TRN-05" -> "Compare TURN Send/Data and ChannelBind/ChannelData paths"
         "TRN-07" -> "Allocate, refresh and release a TURN allocation"
+        "TRN-10" -> "Check whether TURN permits relaying to loopback, private and metadata addresses (no data sent)"
         else -> byId.getValue(id).title
     }
 }

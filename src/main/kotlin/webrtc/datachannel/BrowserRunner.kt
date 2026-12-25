@@ -148,6 +148,8 @@ class BrowserRunner(
             "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required",
             // Several call windows run at once; background throttling would slow the agents' polls and timers.
             "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+            // The agent reports to Burp on loopback. Chromium 142+ otherwise asks for permission on every site.
+            "--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets",
             "--window-size=1100,800")
         if (cfg.headless) args += "--headless=new"
         args += "about:blank"

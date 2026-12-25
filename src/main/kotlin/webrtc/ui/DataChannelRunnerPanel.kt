@@ -10,7 +10,6 @@ import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.GridLayout
-import java.io.File
 import javax.swing.*
 import javax.swing.table.DefaultTableModel
 
@@ -226,7 +225,7 @@ internal class DataChannelRunnerPanel(
     private fun runnerSettings() = store.config.browserRunner.copy(
         mainRoom = mainRoom.text.trim(), testRoom = testRoom.text.trim(), joinTimeoutSeconds = joinTimeout.value as Int, sessions = sessions())
 
-    private fun saveSessionsQuiet() { val cfg = runnerSettings(); cfg.validate(); store.save(store.config.copy(browserRunner = cfg)) }
+    private fun saveSessionsQuiet() { val cfg = runnerSettings(); cfg.validate(); store.update { it.copy(browserRunner = cfg) } }
 
     private fun saveSessions() = runCatching { saveSessionsQuiet() }
         .onSuccess { status.text = "Sessions saved" }
@@ -315,10 +314,9 @@ internal class DataChannelRunnerPanel(
 
     private fun export() {
         val run = results.latest() ?: run { status.text = "No run to export yet"; return }
-        val chooser = JFileChooser().apply { selectedFile = File("datachannel-run-${run.runId.take(8)}.json") }
-        if (chooser.showSaveDialog(UiKit.parentWindow(this)) != JFileChooser.APPROVE_OPTION) return
-        runCatching { chooser.selectedFile.writeText(results.exportJson(run)) }
-            .onSuccess { status.text = "Exported ${run.results.size} result(s) to ${chooser.selectedFile.name}" }
+        val file = UiKit.chooseSaveFile(this, "Export results", "datachannel-run-${run.runId.take(8)}.json") ?: return
+        runCatching { file.writeText(results.exportJson(run)) }
+            .onSuccess { status.text = "Exported ${run.results.size} result(s) to ${file.name}" }
             .onFailure { JOptionPane.showMessageDialog(UiKit.parentWindow(this), it.message, "Export failed", JOptionPane.ERROR_MESSAGE) }
     }
 

@@ -34,7 +34,7 @@ enum class CoverageCheck(
         "TLS Tests enumerates TLS 1.2 cipher suites and the preferred suite of older versions; DTLS and SRTP negotiated profiles are listed separately.",
         "Run TLS Tests and inspect per-protocol cipher results.", CoverageGroup.AUTHENTICATION),
     TURN_ABUSE("TURN relay abuse tests", SecurityArea.NAT, CoverageSupport.PARTIAL,
-        "Built-in TRN-04/05 verify real forwarding (Send/Data and ChannelData) to a second allocation or a supplied echo peer; restricted destinations (loopback, private, metadata) need a controlled peer per destination.",
+        "Built-in TRN-04/05 verify real forwarding (Send/Data and ChannelData) to a second allocation or a supplied echo peer; TRN-10 checks whether the server permits loopback, private and metadata peers without sending data. Reachability needs a controlled peer per destination.",
         "Run Security checks; supply a controlled UDP echo peer for each destination class you need to test, or use stunner/TURNado from External Tests.", CoverageGroup.MEDIA),
     DTLS_CERT("DTLS certificate analysis", SecurityArea.DTLS, CoverageSupport.BUILT_IN,
         "Captured X.509 validity, key strength and SDP fingerprint binding; remote enforcement is not tested.",

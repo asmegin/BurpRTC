@@ -215,24 +215,10 @@ class SuiteTab(
         revalidate(); repaint()
     }
 
-    /** Called from the context menu; runs each baseline off the EDT. */
+    /** Called from the context menu; the panel replays each request off the EDT. */
     fun runAuthz(selected: List<HttpRequestResponse>) {
-        SwingUtilities.invokeLater { navigate("access") }
-        Thread({
-            try {
-                for (rr in selected) {
-                    if (authzPanel.isCancelled()) break
-                    val identities = authzPanel.selectedIdentities()
-                    runCatching { runner.run(rr.request(), identities.ifEmpty { configStore.config.identities }, "Burp selected request", { !authzPanel.isCancelled() }, true) { res -> authzPanel.addResult(res) } }
-                        .onFailure {
-                            UiKit.logError(it)
-                            authzPanel.addResult(webrtc.authz.AuthzResult(rr.request().url(), "ERROR", 0, 0, "", false, false, it.message.orEmpty(), null))
-                        }
-                }
-            } catch (t: Throwable) {
-                UiKit.logError(t)
-            }
-        }, "webrtc-authz-runner").apply { isDaemon = true; start() }
+        val requests = selected.map { it.request() }
+        SwingUtilities.invokeLater { navigate("access"); authzPanel.runRequests(requests) }
     }
 
     fun stageAuthz(selected: List<HttpRequestResponse>) {

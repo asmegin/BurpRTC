@@ -129,16 +129,24 @@ class JvmTlsScanner(
         }
     }
 
-    private val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+    // Extended, because the JDK wraps a plain X509TrustManager and still rejects weak or
+    // mismatched certificates, which are exactly the ones this scan needs to read.
+    private val trustAll = arrayOf<TrustManager>(object : X509ExtendedTrustManager() {
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = Unit
         override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) = Unit
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket) = Unit
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket) = Unit
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine) = Unit
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine) = Unit
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     })
 
     private fun jdkHandshake(host: String, port: Int, protocols: Array<String>, verify: Boolean): SSLSession {
         guard()
         val context = SSLContext.getInstance("TLS").apply { init(null, if (verify) null else trustAll, SecureRandom()) }
-        val raw = Socket().apply { connect(InetSocketAddress(host, port), timeout()); soTimeout = timeout() }
+        val raw = Socket()
+        try { raw.connect(InetSocketAddress(host, port), timeout()); raw.soTimeout = timeout() }
+        catch (e: Exception) { runCatching { raw.close() }; throw e }
         (context.socketFactory.createSocket(raw, host, port, true) as SSLSocket).use { socket ->
             socket.enabledProtocols = protocols.filter { it in socket.supportedProtocols }.toTypedArray()
             socket.sslParameters = socket.sslParameters.apply { if (verify) endpointIdentificationAlgorithm = "HTTPS" }

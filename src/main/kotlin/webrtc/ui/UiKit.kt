@@ -21,6 +21,22 @@ object UiKit {
     fun logError(t: Throwable) { errorLogger?.let { runCatching { it(t) } } }
     fun parentWindow(component: Component? = null): Component? =
         component?.let { SwingUtilities.getWindowAncestor(it) } ?: suiteFrame ?: component
+    /** Save dialog on Burp's window that asks before replacing an existing file; null when cancelled. */
+    fun chooseSaveFile(parent: Component, title: String, name: String): java.io.File? {
+        val chooser = JFileChooser().apply { dialogTitle = title; selectedFile = java.io.File(name) }
+        if (chooser.showSaveDialog(parentWindow(parent)) != JFileChooser.APPROVE_OPTION) return null
+        val file = chooser.selectedFile
+        if (file.exists() && JOptionPane.showConfirmDialog(parentWindow(parent), "${file.name} already exists. Replace it?", title,
+                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return null
+        return file
+    }
+    /** Runs [work] off the EDT and hands its result back on the EDT. */
+    fun <T> inBackground(name: String, work: () -> T, done: (Result<T>) -> Unit) {
+        Thread({
+            val result = runCatching(work).onFailure(::logError)
+            SwingUtilities.invokeLater { done(result) }
+        }, "webrtc-$name").apply { isDaemon = true; start() }
+    }
     /** Neutralize Swing BasicHTML auto-rendering on untrusted strings in tooltips. */
     fun safeToolTip(value: Any?): String? {
         val s = value?.toString()?.takeIf { it.isNotEmpty() } ?: return null

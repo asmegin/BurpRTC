@@ -29,8 +29,10 @@ object TableCopyUi {
                 runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }
             }
         }
+        // Command on macOS, Ctrl elsewhere; headless test runs have no toolkit shortcut.
+        val shortcut = runCatching { Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx }.getOrDefault(InputEvent.CTRL_DOWN_MASK)
         table.actionMap.put("copy-selected-rows", copy)
-        table.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.CTRL_DOWN_MASK), "copy-selected-rows")
+        table.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_C, shortcut), "copy-selected-rows")
 
         val menu = JPopupMenu().apply { add(JMenuItem(copy)) }
         table.addMouseListener(object : MouseAdapter() {

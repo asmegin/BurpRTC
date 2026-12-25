@@ -13,8 +13,8 @@ configuration (Module 0), persisted in the Burp project file.
 
 ## Current status
 
-**Version 1.3.5.** `build/libs/burprtc-all.jar` bundles browser agent
-**1.3.5** and the optional SSLyze adapter. STUN/TURN tests, HTTP/WebSocket
+**Version 1.4.0.** `build/libs/burprtc-all.jar` bundles browser agent
+**1.4.0** and the optional SSLyze adapter. STUN/TURN tests, HTTP/WebSocket
 scenarios, the default TLS engine and the DataChannel runner run on the JVM
 inside Burp; Python is needed only if you choose the SSLyze engine.
 The default tests use simulated pages and a simulated bridge. Live browser and
@@ -30,6 +30,39 @@ Real-browser checks (Microsoft Edge / Chromium):
   evaluate and close.
 
 The runner has not yet been exercised against a live Jitsi / LiveBank deployment.
+
+### 1.4.0 — review fixes, relay peer check and credential audit
+
+New functions:
+
+- **TRN-10, relay peer policy.** Asks the TURN server for permission to relay to
+  loopback, unspecified, private, carrier-grade NAT and cloud metadata addresses,
+  with a control request for the listener's own IP. It sends no data to those peers.
+  An accepted permission is reported as Medium / Tentative, because it does not
+  prove that the relay forwards traffic. Confirm with TRN-04.
+- **TURN credential audit.** Passive review of the ICE servers seen by the agent:
+  missing, static, shared, long-lived and expired credentials appear in the report.
+- **Export shown events** on the Telemetry tab writes the filtered events as JSON Lines.
+
+Changed behaviour:
+
+- Injection is limited to HTML documents. HEAD requests, 204/205/206/304 responses,
+  empty bodies and fragments fetched by scripts are left alone. Gzip, deflate and
+  Brotli bodies are unpacked first; other encodings are left untouched.
+- Injected pages are sent with `Cache-Control: no-store`, and conditional request
+  headers are removed for in-scope, allow-listed documents, so a cached page cannot
+  hide the agent. Clear the browser cache if a page was cached before injection.
+- Replays swap identifiers as whole values, a skipped identity no longer hides a
+  public resource, and anonymous downloads also drop query-string tokens.
+- TURN checks over UDP retransmit and ignore unrelated datagrams.
+- Restarting the bridge waits for its port to be released, so changing bridge settings
+  no longer fails now and then with "Address already in use".
+- Captured requests are held in Burp temporary files, and slow work runs off the
+  Swing thread.
+
+Chrome may ask for permission when a public page contacts the loopback bridge
+(Local Network Access). Allow it for the tested site. The browser runner passes
+switches intended to turn that prompt off in the browsers it launches.
 
 ### 1.3.4 — shared settings and safer project handling
 
@@ -462,7 +495,7 @@ unchanged, so a browser page reload is optional.
 
 ### 1.1.0 additions — executable assessment suite, managed protocol runner & methodology corrections
 
-**Assessment Tests tab**: backed by a shared 83-test executable registry (`catalog.json` /
+**Assessment Tests tab**: backed by a shared executable registry (`catalog.json` /
 `TestRegistry`), covering the comprehensive testing backlog.
 - **Managed protocol runner (`runner/protocol_runner.py` / `ProtocolRunner.kt`)**: runs
   dependency-free protocol checks via JSON-lines IPC with hard budgets and cancellation.
@@ -1468,7 +1501,7 @@ node --test agent/webrtc-agent.test.cjs agent/active-tests.test.cjs
 ## Load in Burp
 
 1. Extensions → Installed → Add → Extension type **Java** → select the jar.
-2. Output shows `BurpRTC, WebRTC Security Analyzer v1.3.5 loaded` and a **BurpRTC** suite tab appears.
+2. Output shows `BurpRTC, WebRTC Security Analyzer v1.4.0 loaded` and a **BurpRTC** suite tab appears.
 
 ## Use
 

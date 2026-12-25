@@ -162,6 +162,7 @@ class CanaryRegistry(
     companion object {
         const val PREFIX = "wrtcx"
         const val MAX = 500
+        val EVENT_TYPES = setOf("xss-canary-fired", "xss-canary-reflected", "collaborator-interaction")
         val MARKER = Regex("wrtcx[a-z0-9]{10}")
         private val UNSAFE_LABEL_CHARS_REGEX = Regex("[^A-Za-z0-9 _./-]")
         private val INTACT_MARKUP_REGEX = Regex("(?i)<(img|svg)\\b|\"><|javascript:|\\{\\{constructor")

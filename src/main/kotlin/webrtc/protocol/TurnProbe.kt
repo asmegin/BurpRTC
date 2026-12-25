@@ -32,6 +32,8 @@ object Stun {
         fun errorCode(): Int? = first(ERROR).takeIf { it.size >= 4 }?.let { (it[2].toInt() and 7) * 100 + (it[3].toInt() and 0xFF) }
     }
 
+    fun isType(data: ByteArray, type: Int) = data.size >= 20 && (((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF)) == type
+
     fun attribute(type: Int, value: ByteArray): ByteArray = ByteBuffer.allocate(4 + value.size + (4 - value.size % 4) % 4)
         .putShort(type.toShort()).putShort(value.size.toShort()).put(value).array()
 
@@ -89,7 +91,22 @@ object Stun {
 }
 
 /**
- * Built-in STUN/TURN runner (TRN-01/02/04/05/07). Runs inside Burp with no external
+ * Peers for TRN-10. The probe asks the TURN server for a permission only and never sends
+ * data, so nothing reaches these addresses.
+ */
+object RelayPeerPolicy {
+    val peers = linkedMapOf("127.0.0.1" to "loopback", "0.0.0.0" to "unspecified (often reaches loopback)", "10.0.0.1" to "private 10/8",
+        "172.16.0.1" to "private 172.16/12", "192.168.0.1" to "private 192.168/16", "100.64.0.1" to "carrier-grade NAT",
+        "169.254.169.254" to "cloud metadata / link-local")
+
+    /** "address (meaning)" for every internal peer a recorded TRN-10 outcome shows as permitted. */
+    fun accepted(outcome: JsonObject?): List<String> = (outcome?.get("evidence") as? JsonArray).orEmpty()
+        .mapNotNull { it as? JsonObject }.filter { (it["stage"] as? JsonPrimitive)?.contentOrNull == "effect" }
+        .flatMap { ((it["output"] as? JsonObject)?.get("accepted") as? JsonArray).orEmpty() }.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+}
+
+/**
+ * Built-in STUN/TURN runner (TRN-01/02/04/05/07/10). Runs inside Burp with no external
  * runtime. Every connect and send is re-authorized for both the named listener and
  * the pinned IP; redirects and alternate servers are recorded, never followed.
  * Forwarding tests use the tester's UDP echo peer when supplied, otherwise a second
@@ -122,12 +139,16 @@ class TurnProbe(private val allowsLeg: (String, String, Int) -> Boolean, private
             permit()
             if (target.transport == "udp") udp = DatagramSocket().apply { connect(address, target.port) }
             else {
-                val socket = Socket().apply { connect(InetSocketAddress(address, target.port), budget.timeoutMs()) }
-                stream = if (target.transport == "tls") ((SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(socket, target.host, target.port, true) as SSLSocket).apply {
-                    sslParameters = sslParameters.apply { if (!target.host.contains(':') && !target.host.first().isDigit()) serverNames = listOf(SNIHostName(target.host)) }
-                    startHandshake()
-                } else socket
-                input = stream!!.getInputStream(); output = stream!!.getOutputStream()
+                val socket = Socket()
+                try {
+                    socket.connect(InetSocketAddress(address, target.port), budget.timeoutMs())
+                    socket.soTimeout = budget.timeoutMs()
+                    stream = if (target.transport == "tls") ((SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(socket, target.host, target.port, true) as SSLSocket).apply {
+                        sslParameters = sslParameters.apply { if (!target.host.contains(':') && !target.host.first().isDigit()) serverNames = listOf(SNIHostName(target.host)) }
+                        startHandshake()
+                    } else socket
+                    input = stream!!.getInputStream(); output = stream!!.getOutputStream()
+                } catch (e: Exception) { runCatching { socket.close() }; throw e }
             }
         }
         fun permit(size: Int = 0) {
@@ -136,14 +157,36 @@ class TurnProbe(private val allowsLeg: (String, String, Int) -> Boolean, private
             if (!allowsLeg(target.scopeUrl, address.hostAddress, target.port)) throw Blocked("Network leg is no longer authorized")
         }
         fun send(data: ByteArray) { permit(data.size); udp?.send(DatagramPacket(data, data.size)) ?: output!!.apply { write(data); flush() } }
-        fun receive(): ByteArray {
+        val datagram: Boolean get() = udp != null
+        /**
+         * Returns the first message [matches] accepts. Late duplicates and unrelated messages
+         * are skipped; over UDP [resend] is repeated with growing intervals, as RFC 8489 requires.
+         */
+        fun awaitMatch(resend: ByteArray?, matches: (ByteArray) -> Boolean): ByteArray {
+            val deadline = System.nanoTime() + budget.timeoutMs() * 1_000_000L
+            var interval = 500
+            while (true) {
+                val left = ((deadline - System.nanoTime()) / 1_000_000).toInt()
+                if (left <= 0) throw SocketTimeoutException("No matching response before the timeout")
+                val retransmit = datagram && resend != null
+                val raw = try { receive(if (retransmit) minOf(left, interval) else left) }
+                catch (e: SocketTimeoutException) {
+                    if (!retransmit) throw e
+                    if (((deadline - System.nanoTime()) / 1_000_000) > 0) { send(resend!!); interval *= 2 }
+                    continue
+                }
+                if (matches(raw)) return raw
+                if (cancelled()) throw InterruptedException("Stopped")
+            }
+        }
+        private fun receive(waitMs: Int): ByteArray {
             udp?.let { socket ->
-                socket.soTimeout = budget.timeoutMs()
+                socket.soTimeout = waitMs.coerceAtLeast(1)
                 val packet = DatagramPacket(ByteArray(65536), 65536); socket.receive(packet)
                 budget.bytes -= packet.length
                 return packet.data.copyOf(packet.length)
             }
-            stream!!.soTimeout = budget.timeoutMs()
+            stream!!.soTimeout = waitMs.coerceAtLeast(1)
             val prefix = exact(4)
             val length = ((prefix[2].toInt() and 0xFF) shl 8) or (prefix[3].toInt() and 0xFF)
             return if (prefix[0].toInt() and 0xC0 == 0x40) prefix + exact(length + (4 - length % 4) % 4) else prefix + exact(16 + length)
@@ -167,7 +210,8 @@ class TurnProbe(private val allowsLeg: (String, String, Int) -> Boolean, private
             val auth = if (key != null && authenticate) listOf(Stun.USERNAME to username.toByteArray(), Stun.REALM to realm, Stun.NONCE to nonce) else emptyList()
             val packet = Stun.encode(method, tx, attrs(tx) + auth, if (authenticate) key else null)
             connection.send(packet)
-            val raw = connection.receive()
+            // Requests only match their own transaction; relayed data for this allocation may arrive in between.
+            val raw = connection.awaitMatch(packet) { it.size >= 20 && it.copyOfRange(8, 20).contentEquals(tx) }
             val response = Stun.decode(raw, tx, key)
             evidence += TestEvidence("wire", now(), buildJsonObject { put("hex", packet.hex()) }, buildJsonObject {
                 put("hex", raw.hex()); put("type", response.type); response.errorCode()?.let { put("error", it) }
@@ -218,7 +262,7 @@ class TurnProbe(private val allowsLeg: (String, String, Int) -> Boolean, private
         if (result.type != (if (channel) 0x109 else 0x108)) return buildJsonObject { put("permission", false); put("received", false); result.errorCode()?.let { put("error", it) } }
         val marker = ("wrtc-" + java.util.UUID.randomUUID().toString().replace("-", "")).toByteArray()
         client.sendTo(peer, peerTarget.port, marker, channel)
-        val raw = client.connection.receive()
+        val raw = client.connection.awaitMatch(null) { if (channel) it.size >= 4 && it[0].toInt() and 0xC0 == 0x40 else Stun.isType(it, Stun.DATA) }
         val received = if (channel && raw.size >= 4 && raw[0] == 0x40.toByte() && raw[1] == 0.toByte()) {
             val length = ((raw[2].toInt() and 0xFF) shl 8) or (raw[3].toInt() and 0xFF)
             raw.size >= 4 + length && raw.copyOfRange(4, 4 + length).contentEquals(marker)
@@ -243,7 +287,7 @@ class TurnProbe(private val allowsLeg: (String, String, Int) -> Boolean, private
             return buildJsonObject { put("permission", false); put("received", false); toB.errorCode()?.let { put("error", it) } }
         val marker = ("wrtc-" + java.util.UUID.randomUUID().toString().replace("-", "")).toByteArray()
         sender.sendTo(relayB, portB, marker, channel)
-        val raw = receiver.connection.receive()
+        val raw = receiver.connection.awaitMatch(null) { Stun.isType(it, Stun.DATA) }
         val message = runCatching { Stun.decode(raw) }.getOrNull()
         val from = message?.let { runCatching { Stun.decodeAddress(it.first(Stun.PEER), it.transaction) }.getOrNull() }
         val received = message?.type == Stun.DATA && message.first(Stun.DATA_ATTR).contentEquals(marker)
@@ -254,7 +298,7 @@ class TurnProbe(private val allowsLeg: (String, String, Int) -> Boolean, private
 
     fun run(testId: String, runId: String, engagementId: String, target: ProtocolTarget, timeoutSeconds: Int,
             credentials: List<Credential>, peer: ProtocolTarget?): TestOutcome {
-        require(testId in setOf("TRN-01", "TRN-02", "TRN-04", "TRN-05", "TRN-07")) { "Unsupported test ID" }
+        require(testId in setOf("TRN-01", "TRN-02", "TRN-04", "TRN-05", "TRN-07", "TRN-10")) { "Unsupported test ID" }
         require(target.scheme in setOf("stun", "stuns", "turn", "turns")) { "This adapter requires a STUN/TURN listener" }
         require(testId == "TRN-01" || target.scheme in setOf("turn", "turns")) { "Allocation tests require a TURN listener" }
         val budget = Budget(timeoutSeconds)
@@ -292,6 +336,16 @@ class TurnProbe(private val allowsLeg: (String, String, Int) -> Boolean, private
                                 }
                             }
                         }
+                        if (client.allocated && testId == "TRN-10") {
+                            // Positive control: the listener's own address is an ordinary, routable peer.
+                            put("controlPermission", client.permission(client.connection.address, 9).type == 0x108)
+                            put("permissions", buildJsonObject {
+                                RelayPeerPolicy.peers.keys.forEach { ip ->
+                                    val answer = client.permission(InetAddress.getByName(ip), 9)
+                                    put(ip, if (answer.type == 0x108) "accepted" else "refused (${answer.errorCode() ?: "no code"})")
+                                }
+                            })
+                        }
                         if (client.allocated && testId == "TRN-07") put("refresh", client.request(Stun.REFRESH, { listOf(Stun.LIFETIME to int(60)) }).type == 0x104)
                     }
                 }
@@ -312,21 +366,49 @@ class TurnProbe(private val allowsLeg: (String, String, Int) -> Boolean, private
             if (execution != "completed") break
         }
         if (cleanup.any { it.startsWith("unconfirmed") }) limitations += "Allocation release unconfirmed; requested lifetime was 60 seconds, server lifetime may differ"
-        var control = "not-run"; var security = "observed"
+        var control = "not-run"; var security = "observed"; var confidence = "low"; var severity = "information"
         when (testId) {
             "TRN-01" -> limitations += "Unauthenticated STUN Binding is expected in many deployments. Alternate servers are not followed. RFC 6062 TCP relaying and DTLS listeners are not tested."
             "TRN-02" -> {
                 control = if (outcomes.any { it["allocated"]?.jsonPrimitive?.booleanOrNull == true && it["condition"]?.jsonPrimitive?.content == "valid" }) "passed" else "failed"
                 security = "inconclusive"
                 limitations += "Allocation acceptance is not relay transfer. Expired/revoked conditions require supplied credentials with known lifecycle evidence."
-                if (control == "passed" && outcomes.any { it["allocated"]?.jsonPrimitive?.booleanOrNull == true && it["condition"]?.jsonPrimitive?.content in setOf("absent", "incorrect") })
-                    limitations += "An allocation succeeded with absent or incorrect credentials: the TURN server may not enforce authentication. Review the case evidence."
+                fun condition(outcome: JsonObject) = outcome["condition"]?.jsonPrimitive?.content.orEmpty()
+                val negatives = outcomes.filter { condition(it) != "valid" }
+                val open = negatives.filter { it["allocated"]?.jsonPrimitive?.booleanOrNull == true }
+                if (control == "passed" && open.any { condition(it) in setOf("absent", "incorrect") }) {
+                    limitations += "An allocation succeeded with ${open.joinToString(" and ") { condition(it) }} credentials: the TURN server does not enforce authentication."
+                    if (execution == "completed") {
+                        security = "policy-violation"; confidence = "high"; severity = "high"
+                        evidence += TestEvidence("effect", now(), output = buildJsonObject { put("allocatedWith", JsonArray(open.map { JsonPrimitive(condition(it)) })) })
+                    }
+                } else if (open.isNotEmpty()) limitations += "Allocation accepted for: ${open.joinToString(", ") { condition(it) }}. Compare with the intended credential lifecycle."
+                else if (control == "passed" && execution == "completed" && negatives.isNotEmpty() && negatives.all { it["error"]?.jsonPrimitive?.intOrNull in setOf(400, 401, 403) }) {
+                    security = "demonstrated-rejection"; confidence = "medium"
+                    evidence += TestEvidence("effect", now(), output = buildJsonObject { put("rejected", JsonArray(negatives.map { JsonPrimitive(condition(it)) })) })
+                }
             }
             "TRN-04", "TRN-05" -> limitations += if (peer == null) "No echo peer was supplied, so a second allocation on the same server received the marker. This proves relay forwarding works; it does not test which destinations the server refuses (supply a controlled echo peer for that)." else "Delivery to the supplied echo peer only; other destinations need their own runs."
+            "TRN-10" -> {
+                val result = outcomes.firstOrNull { it["permissions"] is JsonObject }
+                control = when { result == null -> "failed"; result["controlPermission"]?.jsonPrimitive?.booleanOrNull == true -> "passed"; else -> "failed" }
+                val answers = (result?.get("permissions") as? JsonObject).orEmpty().mapValues { it.value.jsonPrimitive.content }
+                val accepted = answers.filterValues { it == "accepted" }.keys.map { "$it (${RelayPeerPolicy.peers[it]})" }
+                security = "inconclusive"
+                if (accepted.isNotEmpty()) {
+                    severity = "medium"
+                    evidence += TestEvidence("effect", now(), output = buildJsonObject { put("accepted", JsonArray(accepted.map(::JsonPrimitive))) })
+                    limitations += "Permission accepted for ${accepted.joinToString(", ")}. The server sets no peer restriction there, which can allow SSRF through the relay; reachability was not tested."
+                } else if (answers.isNotEmpty() && control == "passed" && execution == "completed") {
+                    security = "demonstrated-rejection"; confidence = "medium"
+                    evidence += TestEvidence("effect", now(), output = buildJsonObject { put("refused", JsonArray(answers.keys.map(::JsonPrimitive))) })
+                }
+                limitations += "CreatePermission only: no data is sent to any peer. IPv6 peers and deployment-specific internal ranges are not covered."
+            }
             "TRN-07" -> limitations += "This checks refresh/release only; cross-account ownership, reservations and logout policy require paired scenarios."
         }
         return TestOutcome(engagementId = engagementId, runId = runId, testId = testId, target = target.input, backend = "built-in-turn",
-            startedAt = started, endedAt = now(), execution = execution, security = security, confidence = "low", control = control,
+            startedAt = started, endedAt = now(), execution = execution, security = security, confidence = confidence, severity = severity, control = control,
             cleanup = cleanup.joinToString("; ").ifEmpty { "not-required" }, evidence = evidence.takeLast(200), limitations = limitations)
     }
 }

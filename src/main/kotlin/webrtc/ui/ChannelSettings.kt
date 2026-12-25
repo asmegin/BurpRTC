@@ -50,7 +50,7 @@ internal class ChannelSettings(private val store: ConfigStore) : JPanel(BorderLa
         add(settingsPage(settingsTab(), "Save channel settings", restore) {
             val settings = suiteSettings()
             settings.validate()
-            store.save(store.config.copy(dataChannelSuite = settings))
+            store.update { it.copy(dataChannelSuite = settings) }
         })
     }
 
